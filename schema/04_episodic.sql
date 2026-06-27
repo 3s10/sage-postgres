@@ -17,7 +17,7 @@ CREATE TABLE conversations (
 
 CREATE TABLE messages (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    conversation_id UUID NOT NULL,
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     sequence_number INTEGER NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'tool')),
@@ -31,12 +31,13 @@ CREATE TABLE messages (
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(id, profile_id),              -- REQUIRED for composite FK from attachments/feedback
+    FOREIGN KEY (conversation_id, profile_id) REFERENCES conversations(id, profile_id) ON DELETE CASCADE,
     UNIQUE(conversation_id, sequence_number)
 );
 
 CREATE TABLE message_attachments (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    message_id UUID NOT NULL,
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     content_type TEXT NOT NULL,
     filename TEXT,
@@ -44,7 +45,9 @@ CREATE TABLE message_attachments (
     sha256 TEXT NOT NULL,
     data BYTEA,
     external_uri TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (message_id, profile_id) REFERENCES messages(id, profile_id) ON DELETE CASCADE,
+    UNIQUE(message_id, filename)
 );
 
 ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
