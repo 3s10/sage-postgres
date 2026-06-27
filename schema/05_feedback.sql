@@ -26,3 +26,6 @@ CREATE POLICY feedback_rls ON feedback FOR ALL
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
 CREATE INDEX idx_feedback_profile ON feedback(profile_id);
+CREATE INDEX idx_feedback_fact ON feedback(fact_id, profile_id) WHERE fact_id IS NOT NULL;
+CREATE INDEX idx_feedback_conv ON feedback(conversation_id, profile_id) WHERE conversation_id IS NOT NULL;
+CREATE INDEX idx_feedback_msg ON feedback(message_id, profile_id) WHERE message_id IS NOT NULL;

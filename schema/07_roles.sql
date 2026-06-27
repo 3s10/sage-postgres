@@ -38,7 +38,7 @@ SET search_path = public, pg_temp;
 ALTER FUNCTION verify_api_key(TEXT) OWNER TO sage_schema_owner;
 GRANT EXECUTE ON FUNCTION verify_api_key(TEXT) TO sage_app;
 
-COMMENT ON FUNCTION verify_api_key IS 'Returns profile_id + hash for prefix match. App layer performs Argon2id verification.';
+COMMENT ON FUNCTION verify_api_key(TEXT) IS 'Returns profile_id + hash for prefix match. App layer performs Argon2id verification.';
 
 -- Schema owner gets everything
 GRANT ALL ON ALL TABLES IN SCHEMA public TO sage_schema_owner;
