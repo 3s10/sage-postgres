@@ -1,55 +1,39 @@
 #!/bin/bash
-# =====================================================
-# deploy_schema.sh
-# Deploy SAGE v2.0 PostgreSQL schema in order
-# PRD v1.3: Run as sage_schema_owner on PostgreSQL host
-# Usage: sudo -u postgres psql -d sage_memory -f deploy_schema.sh
-#        (or copy each file and run as schema owner)
-# =====================================================
+# deploy_schema.sh — Ordered PostgreSQL schema deployment
+# Usage: bash deploy_schema.sh <DSN>
+# Example: bash deploy_schema.sh "postgresql://sage_app:pass@localhost/sage"
 
 set -euo pipefail
 
-DB_NAME="${DB_NAME:-sage_memory}"
+DSN="${1:-postgresql://sage_app@localhost/sage}"
 SCHEMA_DIR="$(dirname "$0")"
 
-echo "=== SAGE Schema Deployment ==="
-echo "Database: $DB_NAME"
-echo ""
-
-# Required: database must exist
-psql -d "$DB_NAME" -tc "SELECT 1" > /dev/null 2>&1 || {
-    echo "ERROR: Database $DB_NAME does not exist. Create it first:"
-    echo "  createdb -O sage_schema_owner $DB_NAME"
-    exit 1
-}
-
-# Run files in order
 FILES=(
+    00_extensions.sql
     01_profiles.sql
     02_graph.sql
     03_semantic.sql
     04_episodic.sql
     05_feedback.sql
-    06_rls_policies.sql
+    06_migration_state.sql
     07_roles.sql
-    08_functions.sql
 )
 
+echo "=== SAGE Schema Deployment ==="
+echo "Target: $DSN"
+echo ""
+
 for file in "${FILES[@]}"; do
-    filepath="$SCHEMA_DIR/$file"
-    if [[ ! -f "$filepath" ]]; then
-        echo "ERROR: Missing $filepath"
+    path="$SCHEMA_DIR/$file"
+    if [[ ! -f "$path" ]]; then
+        echo "ERROR: Missing $path"
         exit 1
     fi
-    echo "Deploying $file..."
-    psql -d "$DB_NAME" -f "$filepath"
-    echo "  ✓ OK"
+    echo "[DEPLOY] $file"
+    psql "$DSN" -f "$path" -v ON_ERROR_STOP=1
+    echo "[OK] $file"
     echo ""
 done
 
-echo "=== Schema deployment complete ==="
-echo ""
-echo "Next steps:"
-echo "1. Seed default profile with hashed API key"
-echo "2. Run validation: psql -d $DB_NAME -f verify_rls.sql"
-echo "3. Deploy FastAPI MCP server"
+echo "=== Schema Deployment Complete ==="
+echo "Run verification: psql \$DSN -f verify_schema.sql"

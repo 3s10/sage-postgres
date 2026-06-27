@@ -1,55 +1,33 @@
 [Unit]
 Description=SAGE MCP HTTP Server
-Documentation=https://github.com/3s10/sage-postgres/blob/main/docs/PRD-v1.3.md
 After=postgresql.service network.target
 Requires=postgresql.service
-Wants=network.target
 
 [Service]
 Type=simple
 User=sage
-Group=sage
-WorkingDirectory=/opt/sage-postgres
-
-# Environment
-Environment=PYTHONUNBUFFERED=1
-Environment=SAGE_DSN=postgresql://sage_app:***@localhost/sage_memory
-Environment=SAGE_API_KEY=change-me
-Environment=SAGE_RATE_LIMIT_RPM=100
-
-# Load optional .env override
-EnvironmentFile=-/opt/sage-postgres/.env
-
-ExecStartPre=/bin/sh -c 'test -f /opt/sage-postgres/sage_mcp_server.py || exit 1'
-ExecStartPre=/bin/sh -c 'test -d /var/log/sage || mkdir -p /var/log/sage'
-
-ExecStart=/opt/sage-postgres/.venv/bin/python -m uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
-
-# Restart policy
+WorkingDirectory=/opt/sage-mcp
+Environment=PYTHONPATH=/opt/sage-mcp
+EnvironmentFile=/opt/sage-mcp/.env
+ExecStart=/usr/bin/python3 -m uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
-RestartSec=5
-StartLimitInterval=60
-StartLimitBurst=3
+RestartSec=5s
 
 # Resource limits
-LimitNOFILE=65536
 MemoryMax=512M
 CPUQuota=200%
-
-# Logging
-StandardOutput=append:/var/log/sage/mcp-server.log
-StandardError=append:/var/log/sage/mcp-server.log
+TasksMax=50
 
 # Security hardening
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/log/sage
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictRealtime=true
-RestrictSUIDSGID=true
+ProtectSystem=full
+ReadWritePaths=/tmp /var/log/sage
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
 
 [Install]
 WantedBy=multi-user.target

@@ -1,34 +1,27 @@
--- =====================================================
 -- 01_profiles.sql
--- SAGE v2.0 PostgreSQL Schema — Profiles Table
--- PRD v1.3: Tenant isolation with RLS + FORCE RLS
--- =====================================================
+-- Tenant isolation boundary with Argon2id-hashed API keys.
 
--- Drop existing objects for clean re-runs (development only)
-DROP TABLE IF EXISTS profiles CASCADE;
-DROP FUNCTION IF EXISTS verify_api_key(TEXT, TEXT) CASCADE;
-
--- Profiles: one row per tenant/Hermes profile
--- api_key_hash is NOT readable by sage_app (see 08_functions.sql)
-CREATE TABLE IF NOT EXISTS profiles (
-    id TEXT PRIMARY KEY DEFAULT 'default',
-    api_key_hash TEXT NOT NULL,  -- bcrypt hash of bearer token
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    max_memory_mb INTEGER DEFAULT 1024
+CREATE TABLE profiles (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name TEXT NOT NULL,
+    api_key_prefix TEXT NOT NULL,        -- first 8 chars of key for fast lookup
+    api_key_hash TEXT NOT NULL,          -- Argon2id hash
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    metadata JSONB DEFAULT '{}',
+    UNIQUE(api_key_hash),                -- no duplicate hashes
+    UNIQUE(api_key_prefix)               -- fast prefix uniqueness
 );
 
--- Seed default profile (must be inserted after schema creation by schema owner)
--- INSERT INTO profiles (id, api_key_hash) VALUES ('default', '$2b$12$...');
+CREATE INDEX idx_profiles_api_key_prefix ON profiles(api_key_prefix);
+CREATE INDEX idx_profiles_api_key_hash ON profiles USING hash(api_key_hash);
 
--- Enable and force RLS
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE profiles FORCE ROW LEVEL SECURITY;
 
--- Policy: each profile can only see its own row
-CREATE POLICY profiles_isolation ON profiles
-    FOR ALL
-    USING (id = current_setting('app.current_profile', true))
-    WITH CHECK (id = current_setting('app.current_profile', true));
+-- Profile reads only via verify_api_key(); no direct SELECT for sage_app
+CREATE POLICY profiles_rls ON profiles
+    FOR SELECT
+    USING (id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
--- Composite unique index for FK reference from other tables
-CREATE UNIQUE INDEX idx_profiles_id ON profiles(id);
+COMMENT ON TABLE profiles IS 'Tenant isolation boundary. API keys hashed with Argon2id.';

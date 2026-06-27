@@ -1,340 +1,443 @@
-# SAGE MCP Server — Technical Specification
-## PRD v1.3 Appendix: JSON Schemas for All Endpoints
+# SAGE v2.0 — Zero-Assumption Technical Documentation
+
+## Table of Contents
+
+1. [Architecture Overview](#architecture-overview)
+2. [File Structure](#file-structure)
+3. [Getting Started](#getting-started)
+4. [Configuration](#configuration)
+5. [API Reference](#api-reference)
+6. [Database Schema](#database-schema)
+7. [Security Model](#security-model)
+8. [Migration Guide](#migration-guide)
+9. [Validation Gates](#validation-gates)
+10. [Troubleshooting](#troubleshooting)
 
 ---
 
-## Endpoint: `POST /api/v1/memory/search`
+## Architecture Overview
 
-### Request Schema
+SAGE v2.0 is a PostgreSQL-based memory system for AI agents. It replaces the SQLite + NumPy brute-force vector search of v1.0 with PostgreSQL 16 + pgvector HNSW indexes + Row-Level Security (RLS).
 
-```json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "type": "object",
-  "required": ["profile_id"],
-  "properties": {
-    "profile_id": {
-      "type": "string",
-      "description": "Tenant identifier for RLS isolation",
-      "maxLength": 64
-    },
-    "query": {
-      "type": "string",
-      "description": "Text query for keyword fallback",
-      "maxLength": 4096
-    },
-    "embedding": {
-      "type": "array",
-      "description": "384-dimensional float vector for semantic search",
-      "items": {"type": "number"},
-      "minItems": 384,
-      "maxItems": 384
-    },
-    "top_k": {
-      "type": "integer",
-      "description": "Number of results to return",
-      "minimum": 1,
-      "maximum": 50,
-      "default": 5
-    },
-    "filters": {
-      "type": "object",
-      "description": "Optional key-value filters on metadata/source"
-    }
-  }
-}
+```
+┌─────────────────────────────────────────────────────────┐
+│  Hermes Agent (2 instances)                             │
+│  ┌──────────────┐    ┌──────────────┐                  │
+│  │ Dell R740    │    │ Ryzen 9 AI   │                  │
+│  │ (Cloud LLMs) │    │ (Local LLMs) │                  │
+│  └──────┬───────┘    └──────┬───────┘                  │
+│         │                   │                          │
+│         └─────────┬─────────┘                          │
+│                   │                                    │
+│              ┌────▼────┐                               │
+│              │ nginx   │  TLS 1.3, port 8743           │
+│              │ (proxy)│                                │
+│              └────┬────┘                               │
+│                   │                                    │
+│              ┌────▼────┐                               │
+│              │ FastAPI │  Uvicorn, port 8744            │
+│              │ MCP Svr │                                │
+│              └────┬────┘                               │
+│                   │                                    │
+│              ┌────▼──────────────┐                    │
+│              │ PostgreSQL 16     │                    │
+│              │ + pgvector        │                    │
+│              │ + pgAudit         │                    │
+│              └───────────────────┘                    │
+└─────────────────────────────────────────────────────────┘
 ```
 
-### Response Schema (200 OK)
+### Design Principles
 
-```json
-{
-  "type": "object",
-  "required": ["results"],
-  "properties": {
-    "results": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["fact_id", "text", "score"],
-        "properties": {
-          "fact_id": {"type": "integer"},
-          "text": {"type": "string"},
-          "score": {"type": "number", "description": "Cosine distance (lower = closer)"},
-          "source": {"type": "string"}
-        }
-      }
-    }
-  }
-}
-```
+1. **Security by default:** RLS enforced on every table. No tenant can read another's data.
+2. **Minimal dependencies:** Only 7 server dependencies. No Alembic, no slowapi, no pgvector-python.
+3. **Offline embeddings:** Sentence-transformers runs in the ingest worker, not the server.
+4. **Resumable migration:** Batched checkpointing with advisory locks.
+5. **Immutable audit:** pgAudit → rsyslog → SIEM. No in-DB audit log.
 
 ---
 
-## Endpoint: `POST /api/v1/memory/store`
+## File Structure
 
-### Request Schema
-
-```json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "type": "object",
-  "required": ["profile_id", "type", "content"],
-  "properties": {
-    "profile_id": {
-      "type": "string",
-      "maxLength": 64
-    },
-    "type": {
-      "type": "string",
-      "enum": ["fact", "node", "edge"],
-      "description": "Storage target type"
-    },
-    "content": {
-      "type": "string",
-      "maxLength": 65535,
-      "description": "Text content or edge evidence"
-    },
-    "embedding": {
-      "type": "array",
-      "items": {"type": "number"},
-      "minItems": 384,
-      "maxItems": 384,
-      "description": "Required for fact type"
-    },
-    "metadata": {
-      "type": "object",
-      "properties": {
-        "source": {"type": "string", "default": "memory"},
-        "label": {"type": "string"},
-        "kind": {"type": "string", "default": "fact"},
-        "model_version": {"type": "string", "default": "sentence-transformers/all-MiniLM-L6-v2"},
-        "source_id": {"type": "integer"},
-        "target_id": {"type": "integer"},
-        "relation": {"type": "string", "default": "related_to"},
-        "weight": {"type": "number", "default": 1.0},
-        "confidence": {"type": "number", "default": 0.8}
-      }
-    }
-  }
-}
 ```
-
-### Response Schema (200 OK)
-
-```json
-{
-  "type": "object",
-  "required": ["stored_id", "type", "status"],
-  "properties": {
-    "stored_id": {"type": "integer"},
-    "type": {"type": "string", "enum": ["fact", "node", "edge"]},
-    "status": {"type": "string", "enum": ["success"]}
-  }
-}
+sage-postgres/
+├── README.md                    # Project overview
+├── LICENSE                      # MIT
+├── .env.example                 # Environment variable template
+│
+├── schema/                      # PostgreSQL DDL (buildable)
+│   ├── 00_extensions.sql        # pgvector, uuid-ossp
+│   ├── 01_profiles.sql            # Tenant profiles + API keys
+│   ├── 02_graph.sql             # Nodes, edges
+│   ├── 03_semantic.sql          # Facts, embeddings
+│   ├── 04_episodic.sql          # Conversations, messages, attachments
+│   ├── 05_feedback.sql          # Feedback table
+│   ├── 06_migration_state.sql   # Checkpoint tracking
+│   ├── 07_roles.sql             # Roles, functions, RLS
+│   └── deploy_schema.sh         # Ordered deployment script
+│
+├── src/                         # Python source code
+│   ├── sage_mcp_server.py       # FastAPI MCP server (13 endpoints)
+│   ├── sage_migrate.py         # SQLite → PostgreSQL migration
+│   ├── hermes_ingest.py        # Hermes memory ingestion
+│   ├── requirements-server.txt  # Server dependencies (7 packages)
+│   └── requirements-ingest.txt  # Ingest dependencies (5 packages)
+│
+├── config/                      # Infrastructure config
+│   ├── sage_nginx.conf         # TLS reverse proxy
+│   └── sage-mcp.service        # systemd unit
+│
+├── tests/                       # Validation gate scripts
+│   ├── gate_01_schema_verify.py
+│   ├── gate_02_rls_isolation.py
+│   ├── gate_03_api_key.py
+│   ├── gate_04_pitr_restore.sh
+│   ├── gate_05_connection_stress.py
+│   ├── gate_06_pgaudit_e2e.sh
+│   ├── gate_07_migration_dryrun.sh
+│   ├── gate_08_hnsw_perf.py
+│   ├── gate_09_health_probe.py
+│   ├── gate_10_tls_validate.sh
+│   ├── gate_11_hermes_ingest.py
+│   ├── gate_12_rls_bypass.py
+│   ├── gate_13_rollback.py
+│   ├── gate_14_message_order.py
+│   └── gate_15_promotion.py
+│
+└── docs/                        # Documentation
+    ├── PRD-v2.2.md             # Full product requirements
+    ├── TECHNICAL_SPECIFICATION.md # This document
+    └── MIGRATION.md             # Cutover runbook
 ```
 
 ---
 
-## Endpoint: `POST /api/v1/memory/retrieve`
+## Getting Started
 
-### Request Schema
+### Prerequisites
 
-```json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "type": "object",
-  "required": ["profile_id"],
-  "oneOf": [
-    {"required": ["fact_id"]},
-    {"required": ["embedding"]}
-  ],
-  "properties": {
-    "profile_id": {"type": "string", "maxLength": 64},
-    "fact_id": {"type": "integer"},
-    "embedding": {
-      "type": "array",
-      "items": {"type": "number"},
-      "minItems": 384,
-      "maxItems": 384
-    },
-    "top_k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1}
-  }
-}
-```
+| Component | Version | Purpose |
+|:---|:---|:---|
+| PostgreSQL | 16+ | Database |
+| pgvector | 0.7+ | Vector extension |
+| pgAudit | 16+ | Audit extension |
+| Python | 3.10+ | Server runtime |
+| nginx | 1.24+ | TLS termination |
+| systemd | -- | Service management |
 
-### Response Schema (200 OK — by ID)
+### Step-by-Step Setup
 
-```json
-{
-  "type": "object",
-  "required": ["fact_id", "text"],
-  "properties": {
-    "fact_id": {"type": "integer"},
-    "text": {"type": "string"},
-    "source": {"type": "string"},
-    "created_at": {"type": "string", "format": "date-time"}
-  }
-}
-```
+```bash
+# 1. Install PostgreSQL 16 + extensions
+sudo apt-get install postgresql-16 postgresql-contrib-16
+# Build pgvector from source (see pgvector docs)
 
-### Response Schema (200 OK — by vector)
+# 2. Configure pgAudit in postgresql.conf
+# shared_preload_libraries = 'pgaudit'
+# pgaudit.log = 'write, ddl'
+# log_destination = 'syslog'
+# sudo systemctl restart postgresql
 
-Same as `/api/v1/memory/search` response.
+# 3. Create database and user
+sudo -u postgres psql -c "CREATE DATABASE sage;"
+sudo -u postgres psql -c "CREATE USER sage_app WITH PASSWORD 'change_me';"
+sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE sage TO sage_app;"
 
----
+# 4. Deploy schema
+cd schema
+bash deploy_schema.sh "postgresql://sage_app:change_me@localhost/sage"
 
-## Endpoint: `GET /api/v1/memory/context`
+# 5. Install server dependencies
+pip install -r src/requirements-server.txt
 
-### Request Parameters (query string)
+# 6. Create .env file
+cp .env.example .env
+# Edit .env with your DSN and API key
 
-| Parameter | Type | Required | Default | Description |
-|:---|:---|:---|:---|:---|
-| `profile_id` | string | yes | — | Tenant identifier |
-| `conversation_id` | string | yes | — | Conversation UUID |
-| `limit` | integer | no | 50 | Messages to retrieve (max: 200) |
+# 7. Start server
+uvicorn src.sage_mcp_server:app --host 127.0.0.1 --port 8744
 
-### Response Schema (200 OK)
+# 8. Configure nginx
+sudo cp config/sage_nginx.conf /etc/nginx/conf.d/
+sudo nginx -t && sudo systemctl reload nginx
 
-```json
-{
-  "type": "object",
-  "required": ["conversation_id", "messages"],
-  "properties": {
-    "conversation_id": {"type": "string"},
-    "messages": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["role", "content", "timestamp"],
-        "properties": {
-          "role": {"type": "string", "enum": ["user", "assistant", "system"]},
-          "content": {"type": "string"},
-          "timestamp": {"type": "string", "format": "date-time"},
-          "tokens": {"type": ["integer", "null"]},
-          "model": {"type": ["string", "null"]}
-        }
-      }
-    }
-  }
-}
+# 9. Enable systemd service
+sudo cp config/sage-mcp.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sage-mcp
 ```
 
 ---
 
-## Endpoint: `POST /api/v1/memory/feedback`
+## Configuration
 
-### Request Schema
+### Environment Variables
 
-```json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "type": "object",
-  "required": ["profile_id", "query"],
-  "properties": {
-    "profile_id": {"type": "string", "maxLength": 64},
-    "query": {"type": "string", "description": "The query that missed the expected fact"},
-    "missing_node_id": {"type": ["integer", "null"]},
-    "missing_edge_id": {"type": ["integer", "null"]},
-    "context": {"type": ["string", "null"]},
-    "score_before": {"type": ["number", "null"]}
-  }
-}
-```
+| Variable | Default | Required | Description |
+|:---|:---|:---|:---|
+| SAGE_DSN | `postgresql://sage_app@localhost/sage` | Yes | PostgreSQL connection string |
+| SAGE_HOST | `127.0.0.1` | No | Uvicorn bind host |
+| SAGE_PORT | `8744` | No | Uvicorn bind port |
+| SAGE_WORKERS | `1` | No | Uvicorn worker processes |
+| SAGE_RATE_LIMIT_RPM | `1000` | No | Per-profile rate limit |
+| SAGE_LOG_LEVEL | `INFO` | No | Logging level |
+| SAGE_ENV | `development` | No | Environment name |
 
-### Response Schema (200 OK)
+### Generating an API Key
 
-```json
-{
-  "type": "object",
-  "required": ["feedback_id", "status"],
-  "properties": {
-    "feedback_id": {"type": "integer"},
-    "status": {"type": "string", "enum": ["submitted"]}
-  }
-}
+```python
+import secrets
+from argon2 import PasswordHasher
+
+ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+prefix = "sage_" + secrets.token_hex(4)  # 8 chars after prefix
+secret = secrets.token_hex(24)  # 48 chars
+api_key = prefix + secret  # 56 chars total
+api_key_hash = ph.hash(api_key)
+
+# Store: prefix, hash in profiles table
+# Give client: the full api_key
 ```
 
 ---
 
-## Endpoint: `GET /health`
+## API Reference
 
-### Response Schema (200 OK)
+### Authentication
+
+All endpoints (except /health, /ready) require:
+```
+Authorization: Bearer <api_key>
+```
+
+### Endpoints
+
+| Method | Path | Description |
+|:---|:---|:---|
+| GET | /health | Liveness probe |
+| GET | /ready | Readiness probe |
+| POST | /api/v1/memory/search | Semantic NN search |
+| POST | /api/v1/memory/store | Store single fact |
+| POST | /api/v1/memory/batch_store | Store up to 100 facts |
+| GET | /api/v1/memory/retrieve/{fact_id} | Retrieve fact |
+| DELETE | /api/v1/memory/facts/{fact_id} | Delete fact |
+| POST | /api/v1/memory/context | Multi-turn context |
+| POST | /api/v1/memory/feedback | Submit feedback |
+| POST | /api/v1/conversations | Create conversation |
+| GET | /api/v1/conversations/{id}/messages | Paginated messages |
+| POST | /api/v1/conversations/{id}/messages | Append message |
+| POST | /api/v1/conversations/{id}/attachments | Upload attachment |
+
+### Example: Search
+
+```bash
+curl -X POST http://localhost:8743/api/v1/memory/search \
+  -H "Authorization: Bearer sage_a1b2c3d4..." \
+  -H "Content-Type: application/json" \
+  -d '{
+    "embedding": [0.1, 0.2, ... 384 dims ...],
+    "top_k": 5,
+    "fact_type": "agent_memory"
+  }'
+```
+
+### Response Format
 
 ```json
 {
-  "type": "object",
-  "required": ["status", "timestamp"],
-  "properties": {
-    "status": {"type": "string", "enum": ["ok"]},
-    "timestamp": {"type": "number", "description": "Unix epoch"}
-  }
+  "fact_id": "550e8400-e29b-41d4-a716-446655440000",
+  "text": "User prefers dark mode UI",
+  "similarity": 0.9234,
+  "fact_type": "agent_memory",
+  "source": "MEMORY.md"
 }
 ```
 
 ---
 
-## Error Response Schema (All Endpoints)
+## Database Schema
 
-### 401 Unauthorized
+### Core Tables
 
-```json
-{
-  "type": "object",
-  "required": ["error"],
-  "properties": {
-    "error": {"type": "string", "enum": ["missing_authorization_header", "invalid_api_key"]}
-  }
-}
-```
+| Table | Purpose | Key Columns |
+|:---|:---|:---|
+| profiles | Tenant isolation | id, api_key_hash, api_key_prefix |
+| nodes | Graph entities | id, profile_id, node_type, label |
+| edges | Relationships | id, profile_id, from_node_id, to_node_id |
+| facts | Semantic knowledge | id, profile_id, text, text_hash |
+| fact_embeddings_384 | Vector embeddings | fact_id, profile_id, embedding VECTOR(384) |
+| conversations | Episodic sessions | id, hermes_session_id, profile_id |
+| messages | Conversation turns | id, conversation_id, sequence_number |
+| message_attachments | Binary data | id, message_id, content_type, sha256 |
+| feedback | Retrieval quality | id, profile_id, query, rating |
+| migration_state | Checkpoint tracking | store, version, last_checkpoint |
 
-### 429 Too Many Requests
+### Indexes
 
-```json
-{
-  "type": "object",
-  "required": ["error", "limit", "window_seconds", "retry_after"],
-  "properties": {
-    "error": {"type": "string", "enum": ["rate_limit_exceeded"]},
-    "limit": {"type": "integer"},
-    "window_seconds": {"type": "integer"},
-    "retry_after": {"type": "integer"}
-  }
-}
-```
+| Index | Table | Type | Purpose |
+|:---|:---|:---|:---|
+| idx_fact_embeddings_384_hnsw | fact_embeddings_384 | HNSW | NN search |
+| idx_facts_hash | facts | B-tree | Deduplication |
+| idx_messages_sequence | messages | B-tree | Order integrity |
+| idx_conversations_hermes | conversations | B-tree | Session lookup |
 
-### 400 Bad Request
+### RLS Policies
 
-```json
-{
-  "type": "object",
-  "required": ["error"],
-  "properties": {
-    "error": {"type": "string"},
-    "expected": {"type": "string"}
-  }
-}
+Every table has:
+```sql
+CREATE POLICY table_rls ON table FOR ALL
+    USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
+    WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 ```
 
 ---
 
-## Authentication
+## Security Model
 
-All protected endpoints require:
-```
-Authorization: Bearer <SAGE_API_KEY>
-```
+### Threat Mitigations
 
-The `<SAGE_API_KEY>` is validated via `verify_api_key(profile_id, token)` SECURITY DEFINER function in PostgreSQL. The plaintext key is bcrypt-hashed in `profiles.api_key_hash`.
-
-## Rate Limiting
-
-| Header | Description |
+| Threat | Mitigation |
 |:---|:---|
-| `X-RateLimit-Limit` | Requests per minute allowed |
-| `X-RateLimit-Remaining` | Requests remaining in current window |
-| `Retry-After` | Seconds until rate limit resets (429 only) |
+| Tenant spoofing | profile_id derived from API key, never from request body |
+| API key brute force | Argon2id slow hash (time_cost=3, memory=64MB) |
+| SQL injection | All queries parameterized; no dynamic identifiers |
+| Cross-tenant read | RLS + FORCE ROW LEVEL SECURITY |
+| Audit tampering | pgAudit → rsyslog → external SIEM |
+| TLS downgrade | TLS 1.3 only, HSTS header |
+| Memory DoS | Request body limits, rate limiting, connection timeouts |
+| Key truncation | 56-byte minimum, prefix + secret format |
+
+### Authentication Flow
+
+```
+Client → Bearer token
+  → Extract prefix (8 chars) + secret (48 chars)
+  → Query verify_api_key(prefix) → profile_id, hash
+  → Argon2id.verify(hash, token)
+  → SET LOCAL app.current_profile_id = profile_id
+  → All queries filtered by RLS
+```
+
+---
+
+## Migration Guide
+
+### SQLite → PostgreSQL
+
+```bash
+# Dry run first
+python src/sage_migrate.py --dry-run --profile default
+
+# Live migration
+python src/sage_migrate.py --profile default
+```
+
+### Hermes Memory Ingestion
+
+```bash
+# Backup Hermes state.db first (automatic)
+python src/hermes_ingest.py \
+  --hermes-db ~/.hermes/state.db \
+  --memories-dir ~/.hermes/memories \
+  --profile-id abc-123 \
+  --dsn postgresql://sage_app:***@localhost/sage
+```
+
+### Cutover Procedure
+
+1. **T-3 days:** Provision staging + production PostgreSQL
+2. **T-2 days:** Deploy schema, run Gates 1–6
+3. **T-1 day:** Run dry-run migration on staging
+4. **T-1 day:** Run sage_migrate.py + hermes_ingest.py on staging
+5. **T-1 day:** Run Gates 8–14 on staging
+6. **T-0:** Hermes shutdown, SQLite `.backup` snapshot
+7. **T+0:** Run migration on production
+8. **T+1:** Run Gates 8–14 on production
+9. **T+2:** Switch Hermes config, restart
+10. **T+3:** Gate 15 (promotion health check)
+
+### Rollback
+
+If ANY gate fails post-promotion:
+1. Hermes config reverts to SQLite
+2. Hermes restarts (SQLite untouched)
+3. PostgreSQL data preserved for forensic analysis
+4. Fix issue, re-run from T-0
+
+---
+
+## Validation Gates
+
+All 15 gates must pass before production deployment.
+
+| # | Gate | What It Tests |
+|:---|:---|:---|
+| 1 | Schema Verification | All tables, indexes, extensions exist |
+| 2 | RLS Isolation | Tenant A cannot read Tenant B data |
+| 3 | API Key Flow | Argon2id authentication works end-to-end |
+| 4 | PITR Restore | Point-in-time recovery with pgBackRest |
+| 5 | Connection Stress | 50 concurrent connections without errors |
+| 6 | pgAudit E2E | Audit events reach external SIEM |
+| 7 | Migration Dry-Run | Row counts + checksums match before migration |
+| 8 | HNSW Performance | 100k facts, top-5 search <50ms |
+| 9 | Health Probe | /health responds <100ms |
+| 10 | TLS Validation | Hostname + cert expiry >30 days |
+| 11 | Hermes Ingestion | Sessions, messages, memories imported |
+| 12 | RLS Bypass Detection | Cross-tenant reads blocked |
+| 13 | Rollback Idempotency | Re-running migration does not duplicate |
+| 14 | Message Order Fidelity | SAGE order matches Hermes source order |
+| 15 | Promotion Health | Live traffic healthy post-switch |
+
+Run all gates:
+```bash
+python tests/run_all_gates.py
+```
+
+---
+
+## Troubleshooting
+
+### "Connection refused" from Hermes
+
+Check:
+1. PostgreSQL running: `sudo systemctl status postgresql`
+2. SAGE server running: `sudo systemctl status sage-mcp`
+3. nginx running: `sudo systemctl status nginx`
+4. Firewall: `sudo ufw allow 8743`
+
+### "Extension not found"
+
+pgvector must be built and installed. See pgvector documentation.
+pgAudit requires `shared_preload_libraries = 'pgaudit'` in postgresql.conf.
+
+### "RLS bypass detected"
+
+Check:
+1. FORCE ROW LEVEL SECURITY is enabled on all tables
+2. `app.current_profile_id` is set per transaction
+3. `verify_api_key()` returns correct profile_id
+
+### "Migration failed: duplicate key"
+
+The migration uses `ON CONFLICT` upsert. If this fails:
+1. Check `migration_state` for partial checkpoint
+2. Clear checkpoint and retry: `DELETE FROM migration_state WHERE store = '...'`
+3. Re-run with `--dry-run` first
+
+### Performance issues
+
+1. Run `VACUUM ANALYZE` after large imports
+2. Check HNSW index: `SELECT * FROM pg_indexes WHERE indexname LIKE 'idx_fact_embeddings%'`
+3. Monitor connection pool: `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'sage_mcp'`
+
+---
+
+## Contact
+
+- Repository: https://github.com/3s10/sage-postgres
+- Issues: https://github.com/3s10/sage-postgres/issues
+- Private repo access: Contact repository owner
 
 ## License
 
-MIT
+MIT License — see LICENSE file.
