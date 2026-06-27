@@ -10,6 +10,7 @@ CREATE TABLE nodes (
     properties JSONB DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(id, profile_id),              -- REQUIRED for composite FK from edges
     UNIQUE(source_id, profile_id)
 );
 

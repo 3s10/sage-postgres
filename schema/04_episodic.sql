@@ -11,6 +11,7 @@ CREATE TABLE conversations (
     ended_at TIMESTAMPTZ,
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(id, profile_id),               -- REQUIRED for composite FK from messages/feedback
     UNIQUE(hermes_session_id, profile_id)
 );
 
@@ -29,6 +30,7 @@ CREATE TABLE messages (
     reasoning TEXT,
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(id, profile_id),              -- REQUIRED for composite FK from attachments/feedback
     UNIQUE(conversation_id, sequence_number)
 );
 

@@ -17,6 +17,7 @@ FILES=(
     05_feedback.sql
     06_migration_state.sql
     07_roles.sql
+    02_pgaudit.sql    # Must run AFTER PostgreSQL restart with pgaudit in shared_preload_libraries
 )
 
 echo "=== SAGE Schema Deployment ==="

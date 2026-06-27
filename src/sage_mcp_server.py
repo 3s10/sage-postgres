@@ -190,11 +190,19 @@ async def db_transaction(profile_id: str):
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute("SET LOCAL app.current_profile_id = $1", profile_id)
+        tr = conn.transaction()
+        await tr.start()
         try:
+            # ponytail: set_config(..., true) = SET LOCAL semantics (Council Round 13)
+            await conn.execute(
+                "SELECT set_config('app.current_profile_id', $1, true)",
+                str(profile_id),
+            )
             yield conn
-        finally:
-            await conn.execute("RESET LOCAL app.current_profile_id")
+            await tr.commit()
+        except Exception:
+            await tr.rollback()
+            raise
 
 
 # ── Authentication ───────────────────────────────────────────────────────────

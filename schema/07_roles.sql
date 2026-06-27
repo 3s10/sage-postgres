@@ -1,14 +1,22 @@
 -- 07_roles.sql
--- Roles, functions, and security grants.
+-- Table, sequence, and function grants. Roles already exist from 00_extensions.sql.
+-- Must run AFTER all tables are created (01-06).
 
-CREATE ROLE sage_schema_owner WITH LOGIN;
-CREATE ROLE sage_app WITH LOGIN PASSWORD 'change_me';
+-- Table grants for app role
+GRANT SELECT, INSERT, UPDATE, DELETE ON nodes TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON edges TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON facts TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON fact_embeddings_384 TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON conversations TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON message_attachments TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON feedback TO sage_app;
 
-GRANT USAGE ON SCHEMA public TO sage_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nodes, edges, facts, fact_embeddings_384,
-    conversations, messages, message_attachments, feedback TO sage_app;
+-- Sequence grants for app role
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO sage_app;
+
+-- Function grants for app role
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO sage_app;
-GRANT SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO sage_app;
 
 -- Revoke direct profiles access (Council Round 8)
 REVOKE SELECT ON profiles FROM sage_app;
@@ -31,3 +39,8 @@ ALTER FUNCTION verify_api_key(TEXT) OWNER TO sage_schema_owner;
 GRANT EXECUTE ON FUNCTION verify_api_key(TEXT) TO sage_app;
 
 COMMENT ON FUNCTION verify_api_key IS 'Returns profile_id + hash for prefix match. App layer performs Argon2id verification.';
+
+-- Schema owner gets everything
+GRANT ALL ON ALL TABLES IN SCHEMA public TO sage_schema_owner;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO sage_schema_owner;
+GRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO sage_schema_owner;
