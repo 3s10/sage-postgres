@@ -1,0 +1,16 @@
+[Unit]
+Description=jCodeMunch MCP Server for SAGE
+After=network.target
+
+[Service]
+Type=simple
+User=tristen
+WorkingDirectory=/home/tristen/.hermes
+ExecStart=/home/tristen/.hermes/bin/jcodemunch-mcp-wrapper.sh
+Restart=always
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
