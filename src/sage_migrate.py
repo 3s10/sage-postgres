@@ -25,6 +25,7 @@ import json
 import os
 import sqlite3
 import sys
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -150,6 +151,8 @@ def get_upsert_sql(store_name: str) -> str:
                 updated_at = NOW()
             WHERE facts.text IS DISTINCT FROM EXCLUDED.text
                OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
+               OR facts.source IS DISTINCT FROM EXCLUDED.source
+               OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
         """,
         "episodic_conversations": """
             INSERT INTO conversations (id, hermes_session_id, profile_id, title, source, started_at, metadata)
@@ -169,8 +172,8 @@ def get_upsert_sql(store_name: str) -> str:
                 updated_at = NOW()
         """,
         "feedback": """
-            INSERT INTO feedback (id, profile_id, fact_id, query, expected_result, actual_result, rating, notes, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO feedback (id, profile_id, fact_id, conversation_id, message_id, query, expected_result, actual_result, rating, notes, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT DO NOTHING
         """,
     }
@@ -183,9 +186,10 @@ def get_upsert_sql(store_name: str) -> str:
 def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
     """Transform SQLite row to PostgreSQL tuple."""
     if store_name == "graph_nodes":
+        sqlite_id = row.get("id", "")
         return (
-            row.get("id", ""),  # new UUID generated below if empty
-            row.get("id", ""),  # source_id = old SQLite ID
+            str(uuid.uuid4()) if not sqlite_id else sqlite_id,  # ponytail: generate UUID if missing
+            sqlite_id or "",  # source_id = old SQLite ID (can be empty)
             profile_id,
             row.get("node_type", "entity"),
             row.get("label", ""),
@@ -194,9 +198,10 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("updated_at", "1970-01-01T00:00:00"),
         )
     elif store_name == "graph_edges":
+        sqlite_id = row.get("id", "")
         return (
-            row.get("id", ""),
-            row.get("id", ""),  # source_id
+            str(uuid.uuid4()) if not sqlite_id else sqlite_id,
+            sqlite_id or "",  # source_id
             profile_id,
             row.get("from_node_id", ""),
             row.get("to_node_id", ""),
@@ -251,6 +256,8 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("id", ""),
             profile_id,
             row.get("fact_id"),
+            row.get("conversation_id"),
+            row.get("message_id"),
             row.get("query", ""),
             row.get("expected_result"),
             row.get("actual_result"),
