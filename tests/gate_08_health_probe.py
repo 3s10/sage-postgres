@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""
+Gate 08: Health/Readiness Probe Test
+PRD v1.3 §18 Gate 8: /health returns 200, response time < 100ms.
+"""
+import requests, os, sys, time
+
+BASE = os.getenv('SAGE_BASE_URL', 'http://127.0.0.1:8744')
+MAX_MS = 100
+
+def test():
+    print("[Gate 08] Health/Readiness Probe Test")
+
+    start = time.time()
+    try:
+        r = requests.get(f'{BASE}/health', timeout=5)
+    except requests.exceptions.ConnectionError:
+        print("  FAIL: Could not connect to SAGE MCP server")
+        return 1
+    elapsed_ms = (time.time() - start) * 1000
+
+    if r.status_code != 200:
+        print(f"  FAIL: /health returned {r.status_code}, expected 200")
+        return 1
+
+    if 'status' not in r.json():
+        print("  FAIL: /health response missing 'status' field")
+        return 1
+
+    if elapsed_ms > MAX_MS:
+        print(f"  FAIL: /health took {elapsed_ms:.1f}ms (target: <{MAX_MS}ms)")
+        return 1
+
+    print(f"  PASS: /health = 200, {elapsed_ms:.1f}ms, status={r.json()['status']}")
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(test())
