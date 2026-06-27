@@ -272,27 +272,98 @@ curl -X POST http://localhost:8743/api/v1/memory/search \
 | feedback | Retrieval quality | id, profile_id, query, rating |
 | migration_state | Checkpoint tracking | store, version, last_checkpoint |
 
+### Schema Build Order (Critical)
+
+Files MUST be executed in this exact order. Role creation happens in `00_extensions.sql`, so roles exist before `07_roles.sql` references them.
+
+```
+00_extensions.sql  → Create roles + extensions FIRST
+01_profiles.sql    → Tenant table (roles already exist)
+02_graph.sql       → Nodes, edges
+03_semantic.sql    → Facts, embeddings
+04_episodic.sql    → Conversations, messages, attachments
+05_feedback.sql    → Feedback
+06_migration_state.sql → Checkpoint tracking
+07_roles.sql       → Grants on existing tables
+02_pgaudit.sql     → Post-restart (requires PostgreSQL restart)
+```
+
+**Failure modes if order is wrong:**
+- Running `01_profiles.sql` before `00_extensions.sql`: `ERROR: role "sage_app" does not exist`
+- Running `07_roles.sql` before tables exist: `ERROR: relation "nodes" does not exist`
+- Running `02_pgaudit.sql` without restart: `ERROR: extension "pgaudit" is not available`
+
+### Composite Foreign Key Pattern
+
+Every parent table referenced by composite FKs MUST have `UNIQUE(id, profile_id)`:
+
+```sql
+-- Parent tables (must have UNIQUE for composite FKs)
+CREATE TABLE nodes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    ...,
+    UNIQUE(id, profile_id)  -- REQUIRED for composite FK from edges
+);
+
+-- Child tables use composite FKs including profile_id
+CREATE TABLE edges (
+    ...,
+    from_node_id UUID NOT NULL,
+    profile_id UUID NOT NULL,
+    ...,
+    FOREIGN KEY (from_node_id, profile_id) REFERENCES nodes(id, profile_id) ON DELETE CASCADE
+);
+```
+
+This pattern appears in: `edges → nodes`, `messages → conversations`, `message_attachments → messages`, `fact_embeddings_384 → facts`, `feedback → facts/conversations/messages`.
+
 ### Indexes
 
 | Index | Table | Type | Purpose |
 |:---|:---|:---|:---|
 | idx_fact_embeddings_384_hnsw | fact_embeddings_384 | HNSW | NN search |
-| idx_facts_hash | facts | B-tree | Deduplication |
-| idx_messages_sequence | messages | B-tree | Order integrity |
-| idx_conversations_hermes | conversations | B-tree | Session lookup |
+## Security Model
 
-### RLS Policies
+### Tenant Isolation (RLS)
 
-Every table has:
+Every data table has Row-Level Security enforced:
+
 ```sql
-CREATE POLICY table_rls ON table FOR ALL
+-- Example policy on nodes table
+CREATE POLICY nodes_rls ON nodes FOR ALL
     USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 ```
 
----
+The `app.current_profile_id` setting is scoped to the current transaction via `SELECT set_config('app.current_profile_id', <id>, true)` — the `true` parameter means the setting is local to the transaction and automatically reverts on COMMIT or ROLLBACK. This is semantically equivalent to `SET LOCAL` but works with parameterized queries (Council Round 13 fix).
 
-## Security Model
+**Important:** `set_config(..., true)` MUST be called inside an explicit transaction block. The FastAPI `db_transaction()` context manager handles this automatically.
+
+### Composite Foreign Keys and Tenant Isolation
+
+Every child table uses composite foreign keys that include `profile_id`:
+
+```sql
+-- Example: edges references nodes with tenant isolation
+FOREIGN KEY (from_node_id, profile_id) REFERENCES nodes(id, profile_id) ON DELETE CASCADE,
+FOREIGN KEY (to_node_id, profile_id) REFERENCES nodes(id, profile_id) ON DELETE CASCADE
+```
+
+This ensures that an edge can only connect nodes that belong to the same tenant. The parent tables (`nodes`, `conversations`, `messages`) each have `UNIQUE(id, profile_id)` constraints to support these composite FKs.
+
+### API Key Verification Flow
+
+```
+1. Client sends X-API-Key: <prefix>.<secret>
+2. Server extracts prefix (first 8 chars) and queries verify_api_key(prefix)
+3. verify_api_key returns (profile_id, api_key_hash) — SECURITY DEFINER
+4. Server verifies Argon2id hash LOCALLY in Python (NOT in SQL)
+5. If valid: SET LOCAL app.current_profile_id = profile_id
+6. If invalid: HTTP 401
+```
+
+**Critical:** `verify_api_key` returns the stored hash for app-layer verification. It NEVER returns `true`/`false` or performs the hash check inside PostgreSQL.
 
 ### Threat Mitigations
 
@@ -305,8 +376,8 @@ CREATE POLICY table_rls ON table FOR ALL
 | Audit tampering | pgAudit → rsyslog → external SIEM |
 | TLS downgrade | TLS 1.3 only, HSTS header |
 | Memory DoS | Request body limits, rate limiting, connection timeouts |
-| Key truncation | 56-byte minimum, prefix + secret format |
 
+---
 ### Authentication Flow
 
 ```
