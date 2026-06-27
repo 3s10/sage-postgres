@@ -63,10 +63,14 @@ class MigrationStats:
 # ── Advisory Locks ─────────────────────────────────────────────────────────
 
 
-def get_advisory_lock_id(store_name: str) -> int:
-    """Deterministic advisory lock ID using MD5 (not Python hash())."""
-    h = hashlib.md5(f"sage_v2_{store_name}".encode()).hexdigest()
-    return int(h[:8], 16)
+def get_advisory_lock_id(store_name: str, version: str = MIGRATION_VERSION) -> int:
+    """Deterministic 64-bit advisory lock key from store+version.
+
+    Uses SHA-256 → first 8 bytes → signed 64-bit int.
+    Avoids Python hash() non-determinism and MD5 collision weaknesses.
+    """
+    h = hashlib.sha256(f"{store_name}:{version}".encode()).digest()
+    return int.from_bytes(h[:8], byteorder="big", signed=True)
 
 
 # ── SQLite Fetchers ────────────────────────────────────────────────────────

@@ -4,13 +4,18 @@
 CREATE TABLE feedback (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-    fact_id UUID REFERENCES facts(id) ON DELETE SET NULL,
+    fact_id UUID,
+    conversation_id UUID,
+    message_id UUID,
     query TEXT NOT NULL,
     expected_result TEXT,
     actual_result TEXT,
     rating INTEGER CHECK (rating >= 1 AND rating <= 5),
     notes TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (fact_id, profile_id) REFERENCES facts(id, profile_id) ON DELETE SET NULL,
+    FOREIGN KEY (conversation_id, profile_id) REFERENCES conversations(id, profile_id) ON DELETE SET NULL,
+    FOREIGN KEY (message_id, profile_id) REFERENCES messages(id, profile_id) ON DELETE SET NULL
 );
 
 ALTER TABLE feedback ENABLE ROW LEVEL SECURITY;

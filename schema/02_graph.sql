@@ -18,15 +18,18 @@ CREATE TABLE edges (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     source_id TEXT,                      -- original SQLite ID
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-    from_node_id UUID NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    to_node_id UUID NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    from_node_id UUID NOT NULL,          -- renamed from source_node_id for clarity
+    to_node_id UUID NOT NULL,            -- renamed from target_node_id for clarity
     edge_type TEXT NOT NULL,
     weight REAL DEFAULT 1.0 CHECK (weight >= 0.0 AND weight <= 1.0),
     properties JSONB DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- Composite FKs enforce: edge nodes must belong to same tenant
+    FOREIGN KEY (from_node_id, profile_id) REFERENCES nodes(id, profile_id) ON DELETE CASCADE,
+    FOREIGN KEY (to_node_id, profile_id) REFERENCES nodes(id, profile_id) ON DELETE CASCADE,
     UNIQUE(source_id, profile_id)
 );
-
 ALTER TABLE nodes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nodes FORCE ROW LEVEL SECURITY;
 ALTER TABLE edges ENABLE ROW LEVEL SECURITY;
