@@ -37,6 +37,9 @@ async def test() -> int:
     print("[Gate 02] RLS Isolation Test")
     try:
         conn = await tenant_conn()
+    except ImportError:
+        print("  SKIP: asyncpg not installed")
+        return 0
     except Exception as exc:
         print(f"  SKIP: cannot connect ({exc})")
         return 0

@@ -10,14 +10,14 @@ TESTS = Path(__file__).parent
 
 GATES = [
     ("00", "gate_00_ddl_deploy.sh", "bash"),
-    ("01", "gate_01_schema_verify.py", "python3"),
-    ("02", "gate_02_rls_isolation.py", "python3"),
-    ("03", "gate_03_api_key.py", "python3"),
-    ("04", "gate_04_connection_stress.py", "python3"),
+    ("01", "gate_01_schema_verify.py", sys.executable),
+    ("02", "gate_02_rls_isolation.py", sys.executable),
+    ("03", "gate_03_api_key.py", sys.executable),
+    ("04", "gate_04_connection_stress.py", sys.executable),
     ("05", "gate_05_pgaudit_e2e.sh", "bash"),
     ("06", "gate_06_migration_dryrun.sh", "bash"),
-    ("07", "gate_07_hnsw_perf.py", "python3"),
-    ("08", "gate_08_health_probe.py", "python3"),
+    ("07", "gate_07_hnsw_perf.py", sys.executable),
+    ("08", "gate_08_health_probe.py", sys.executable),
     ("09", "gate_09_tls_validate.sh", "bash"),
 ]
 

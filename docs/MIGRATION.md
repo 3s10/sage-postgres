@@ -1,18 +1,20 @@
 # SAGE v1.0 → v2.0 Migration Guide
 
+Run migration on **sage-server** (or a host with PostgreSQL network access and the v1 SQLite files). Agent VMs do not need the migration scripts.
+
 ## Prerequisites
 
-1. PostgreSQL 16 + pgvector provisioned
-2. Schema deployed via `schema/deploy_schema.sh` (superuser or `sage_schema_owner`)
-3. Login roles granted: `sage_app`, `sage_migrator` (member of `sage_migrator` NOLOGIN role)
-4. SAGE v1.0 SQLite databases in `~/.hermes/sage/`
-5. Optional: `.npy` embeddings in `~/.hermes/sage/embeddings/`
+1. PostgreSQL 16 + pgvector provisioned on sage-server (`docs/DEPLOYMENT.md`)
+2. Schema deployed via `schema/deploy_schema.sh`
+3. Login roles granted: `sage_app`, `sage_migrator`
+4. SAGE v1.0 SQLite databases copied to server (e.g. `/var/lib/sage/v1-export/`)
+5. Optional: `.npy` embeddings in `embeddings/` subdirectory
 
 ## Quick Start
 
 ```bash
 export SAGE_MIGRATE_DSN="postgresql://sage_migrator@localhost/sage"
-export SAGE_DIR="$HOME/.hermes/sage"
+export SAGE_DIR="/var/lib/sage/v1-export"   # rsync from source machine
 
 # Dry run (reads SQLite, no PostgreSQL writes)
 python3 src/sage_migrate.py --dry-run --sage-dir "$SAGE_DIR" --profile <profile-uuid>
@@ -25,7 +27,7 @@ python3 src/sage_migrate.py --sage-dir "$SAGE_DIR" --profile <profile-uuid>
 
 | Option | Default | Description |
 |:---|:---|:---|
-| `--sage-dir` | `~/.hermes/sage` | Directory with SQLite stores + optional `embeddings/` |
+| `--sage-dir` | `~/.hermes/sage` | Directory with SQLite stores + optional `embeddings/` (copy to server first) |
 | `--dsn` | `$SAGE_MIGRATE_DSN` or `postgresql://sage_migrator@localhost/sage` | Migrator connection |
 | `--profile` | *(required)* | Target profile UUID or name |
 | `--create-profile` | off | Create profile by name (requires `SAGE_SCHEMA_DSN`) |

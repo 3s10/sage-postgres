@@ -13,39 +13,50 @@
 9. [Validation Gates](#validation-gates)
 10. [Troubleshooting](#troubleshooting)
 
+**Related:** [DEPLOYMENT.md](DEPLOYMENT.md) · [OPERATIONS.md](OPERATIONS.md) · [ROADMAP.md](../ROADMAP.md)
+
 ---
 
 ## Architecture Overview
 
-SAGE v2.0 is a PostgreSQL-based memory system for AI agents. It replaces the SQLite + NumPy brute-force vector search of v1.0 with PostgreSQL 16 + pgvector HNSW indexes + Row-Level Security (RLS).
+SAGE v2.0 is a PostgreSQL-based **centralized memory service** for AI agents. Multiple agent instances on different VMs connect over HTTPS to one server and share memory when configured with the same profile (API key).
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  Hermes Agent (2 instances)                             │
-│  ┌──────────────┐    ┌──────────────┐                  │
-│  │ Dell R740    │    │ Ryzen 9 AI   │                  │
-│  │ (Cloud LLMs) │    │ (Local LLMs) │                  │
-│  └──────┬───────┘    └──────┬───────┘                  │
-│         │                   │                          │
-│         └─────────┬─────────┘                          │
-│                   │                                    │
-│              ┌────▼────┐                               │
-│              │ nginx   │  TLS 1.3, port 8743           │
-│              │ (proxy)│                                │
-│              └────┬────┘                               │
-│                   │                                    │
-│              ┌────▼────┐                               │
-│              │ FastAPI │  Uvicorn, port 8744            │
-│              │ MCP Svr │                                │
-│              └────┬────┘                               │
-│                   │                                    │
-│              ┌────▼──────────────┐                    │
-│              │ PostgreSQL 16     │                    │
-│              │ + pgvector        │                    │
-│              │ + pgAudit         │                    │
-│              └───────────────────┘                    │
-└─────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Linux server (e.g. Xeon 6500, 10GbE) — sage-server VM                │
+│                                                                         │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                  │
+│  │ hermes-main  │  │ agent VM #2  │  │ agent VM #3  │                  │
+│  │ (sibling VM) │  │              │  │              │                  │
+│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘                  │
+│         │                 │                 │                          │
+│         └─────────────────┼─────────────────┘                          │
+│                           │ HTTPS :8743 (TLS)                            │
+│                      ┌────▼────┐                                         │
+│                      │ nginx   │                                         │
+│                      └────┬────┘                                         │
+│                      ┌────▼────┐                                         │
+│                      │ FastAPI │  :8744 loopback                         │
+│                      └────┬────┘                                         │
+│                      ┌────▼──────────────┐                              │
+│                      │ PostgreSQL 16     │  :5432 localhost only        │
+│                      │ + pgvector HNSW   │                              │
+│                      │ + pgAudit         │                              │
+│                      └───────────────────┘                              │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
+
+**Deploy on the server VM only.** See **`DEPLOYMENT.md`** for install steps. Agents never connect to PostgreSQL directly.
+
+### Multi-Agent Memory Model
+
+| Goal | Configuration |
+|:---|:---|
+| Shared memory across agents | One `profiles` row, one API key, all agents use it |
+| Isolated memory | Separate profiles and API keys |
+| Track which agent wrote a fact | Set `source` and `metadata.agent_id` on store calls |
+
+RLS scopes all data to `profile_id`. There is no built-in agent registry in v2.0 — see **`OPERATIONS.md`** for recommended heartbeat feature.
 
 ### Design Principles
 
@@ -110,57 +121,44 @@ sage-postgres/
 
 ## Getting Started
 
+**Install on a dedicated Linux server VM**, not a developer machine. Full procedure: **`DEPLOYMENT.md`**. Completion checklist: **`ROADMAP.md`**.
+
 ### Prerequisites
 
 | Component | Version | Purpose |
 |:---|:---|:---|
-| PostgreSQL | 16+ | Database |
+| PostgreSQL | 16+ | Database (sage-server VM only) |
 | pgvector | 0.7+ | Vector extension |
 | pgAudit | 16+ | Audit extension |
 | Python | 3.10+ | Server runtime |
 | nginx | 1.24+ | TLS termination |
 | systemd | -- | Service management |
 
-### Step-by-Step Setup
+### Step-by-Step Setup (summary)
 
 ```bash
-# 1. Install PostgreSQL 16 + extensions
-sudo apt-get install postgresql-16 postgresql-contrib-16
-# Build pgvector from source (see pgvector docs)
+# On sage-server VM — see DEPLOYMENT.md for full detail
 
-# 2. Configure pgAudit in postgresql.conf
-# shared_preload_libraries = 'pgaudit'
-# pgaudit.log = 'write, ddl'
-# log_destination = 'syslog'
-# sudo systemctl restart postgresql
+# 1. Install PostgreSQL 16 + pgvector + pgAudit
+sudo apt install postgresql-16 postgresql-16-pgvector postgresql-16-pgaudit nginx
 
-# 3. Create database and user
-sudo -u postgres psql -c "CREATE DATABASE sage;"
-sudo -u postgres psql -c "CREATE USER sage_app WITH PASSWORD 'change_me';"
-sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE sage TO sage_app;"
+# 2. Enable pgAudit in postgresql.conf, restart PostgreSQL
 
-# 4. Deploy schema
-cd schema
-bash deploy_schema.sh "postgresql://sage_app:change_me@localhost/sage"
+# 3. Deploy schema (roles created in 00_extensions.sql)
+bash schema/deploy_schema.sh "postgresql://postgres@localhost/sage"
+psql -d sage -f schema/02_pgaudit.sql
 
-# 5. Install server dependencies
-pip install -r src/requirements-server.txt
+# 4. Install server + create profile (DEPLOYMENT.md §5–6)
+python3 -m venv /opt/sage-mcp/.venv
+.venv/bin/pip install -r src/requirements-server.txt
 
-# 6. Create .env file
-cp .env.example .env
-# Edit .env with your DSN and API key
-
-# 7. Start server
-uvicorn src.sage_mcp_server:app --host 127.0.0.1 --port 8744
-
-# 8. Configure nginx
-sudo cp config/sage_nginx.conf /etc/nginx/conf.d/
-sudo nginx -t && sudo systemctl reload nginx
-
-# 9. Enable systemd service
+# 5. systemd + nginx TLS
 sudo cp config/sage-mcp.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now sage-mcp
+sudo cp config/sage_nginx.conf /etc/nginx/conf.d/sage-mcp.conf
+sudo systemctl enable --now sage-mcp nginx
+
+# 6. Validation gates (must PASS)
+.venv/bin/python tests/run_all_gates.py
 ```
 
 ---
@@ -172,27 +170,29 @@ sudo systemctl enable --now sage-mcp
 | Variable | Default | Required | Description |
 |:---|:---|:---|:---|
 | SAGE_DSN | `postgresql://sage_app@localhost/sage` | Yes | PostgreSQL connection string |
-| SAGE_HOST | `127.0.0.1` | No | Uvicorn bind host |
+| SAGE_MIGRATE_DSN | — | For migration | Migrator role DSN |
+| SAGE_HOST | `127.0.0.1` | No | Uvicorn bind host (keep loopback; nginx faces agents) |
 | SAGE_PORT | `8744` | No | Uvicorn bind port |
 | SAGE_WORKERS | `1` | No | Uvicorn worker processes |
 | SAGE_RATE_LIMIT_RPM | `1000` | No | Per-profile rate limit |
 | SAGE_LOG_LEVEL | `INFO` | No | Logging level |
 | SAGE_ENV | `development` | No | Environment name |
+| SAGE_PII_POLICY | `reject` | No | `reject` \| `redact` \| `off` — scan store/message text for PII |
 
 ### Generating an API Key
 
 ```python
-import secrets
+import secrets, uuid
 from argon2 import PasswordHasher
 
 ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
-prefix = "sage_" + secrets.token_hex(4)  # 8 chars after prefix
-secret = secrets.token_hex(24)  # 48 chars
-api_key = prefix + secret  # 56 chars total
+profile_id = uuid.uuid4()
+api_key = secrets.token_hex(32)       # 64 hex chars total
+prefix = api_key[:16]                 # first 16 chars indexed for lookup
 api_key_hash = ph.hash(api_key)
 
-# Store: prefix, hash in profiles table
-# Give client: the full api_key
+# INSERT into profiles (id, name, api_key_prefix, api_key_hash)
+# Distribute api_key to agent VMs via secrets manager
 ```
 
 ---
@@ -376,6 +376,7 @@ This ensures that an edge can only connect nodes that belong to the same tenant.
 | Audit tampering | pgAudit → rsyslog → external SIEM |
 | TLS downgrade | TLS 1.3 only, HSTS header |
 | Memory DoS | Request body limits, rate limiting, connection timeouts |
+| PII / customer data in shared memory | `SAGE_PII_POLICY=reject`, profile separation — **`DATA_GOVERNANCE.md`** |
 
 ---
 ### Authentication Flow
@@ -402,35 +403,33 @@ python3 src/sage_migrate.py --sage-dir ~/.hermes/sage --profile <uuid>
 
 ### Hermes Memory Ingestion
 
+Run on **sage-server** (or jump host with network access to PostgreSQL):
+
 ```bash
-# Backup Hermes state.db first (automatic)
-python src/hermes_ingest.py \
-  --hermes-db ~/.hermes/state.db \
-  --memories-dir ~/.hermes/memories \
-  --profile-id abc-123 \
+python3 src/hermes_ingest.py \
+  --db /path/to/state.db \
+  --memories /path/to/memory/user.md \
+  --profile <profile-uuid> \
   --dsn postgresql://sage_app:***@localhost/sage
 ```
 
 ### Cutover Procedure
 
-1. **T-3 days:** Provision staging + production PostgreSQL
-2. **T-2 days:** Deploy schema, run Gates 1–6
-3. **T-1 day:** Run dry-run migration on staging
-4. **T-1 day:** Run sage_migrate.py + hermes_ingest.py on staging
-5. **T-1 day:** Run Gates 8–14 on staging
-6. **T-0:** Hermes shutdown, SQLite `.backup` snapshot
-7. **T+0:** Run migration on production
-8. **T+1:** Run Gates 8–14 on production
-9. **T+2:** Switch Hermes config, restart
-10. **T+3:** Gate 15 (promotion health check)
+1. **T-3 days:** Provision sage-server VM; deploy schema; run Gates 0–2
+2. **T-2 days:** Deploy API + TLS; run Gates 3, 8, 9
+3. **T-1 day:** Staging migration dry-run + ingest (if v1 data)
+4. **T-0:** Point one agent VM at SAGE; verify shared read/write
+5. **T+0:** Point remaining agent VMs; run Gate 4 (stress)
+6. **T+1:** Full gate suite on production; enable monitoring (`OPERATIONS.md`)
+7. **T+2:** Decommission v1 SQLite on agents (keep backup 30 days)
 
 ### Rollback
 
 If ANY gate fails post-promotion:
-1. Hermes config reverts to SQLite
-2. Hermes restarts (SQLite untouched)
+1. Revert Hermes config on agent VMs to local SQLite
+2. Restart agents (SQLite untouched if preserved)
 3. PostgreSQL data preserved for forensic analysis
-4. Fix issue, re-run from T-0
+4. Fix issue, re-run from staging
 
 ---
 
@@ -451,22 +450,34 @@ Ten gates (`gate_00`–`gate_09`) plus orchestrator. Gates skip when PostgreSQL/
 | 8 | Health Probe | /health and /ready |
 | 9 | TLS Validation | Certificate sanity |
 
-Run all gates:
+Run all gates on **sage-server** (gates skip only when dependencies are missing — production requires PASS):
+
 ```bash
-python3 tests/run_all_gates.py
+python3 -m venv .venv
+.venv/bin/pip install -r src/requirements-server.txt -r src/requirements-migrate.txt requests
+export SAGE_DSN="postgresql://sage_app:***@localhost/sage"
+export SAGE_API_KEY="<api-key>"
+.venv/bin/python tests/run_all_gates.py
 ```
+
+Ongoing maintenance checks: **`OPERATIONS.md`**.
 
 ---
 
 ## Troubleshooting
 
-### "Connection refused" from Hermes
+### "Connection refused" from agent VM
 
-Check:
-1. PostgreSQL running: `sudo systemctl status postgresql`
-2. SAGE server running: `sudo systemctl status sage-mcp`
-3. nginx running: `sudo systemctl status nginx`
-4. Firewall: `sudo ufw allow 8743`
+Check on **sage-server**:
+1. PostgreSQL: `sudo systemctl status postgresql`
+2. SAGE API: `sudo systemctl status sage-mcp`
+3. nginx: `sudo systemctl status nginx`
+4. Firewall: `8743/tcp` allowed from agent subnet; **5432 not exposed**
+
+Check from **agent VM**:
+```bash
+curl -k https://<sage-server-ip>:8743/health
+```
 
 ### "Extension not found"
 

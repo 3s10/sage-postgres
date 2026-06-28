@@ -6,7 +6,10 @@ import sys
 import time
 import uuid
 
-import asyncpg
+try:
+    import asyncpg
+except ImportError:
+    asyncpg = None  # type: ignore[assignment,misc]
 
 DSN = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
 TARGET_MS = int(os.getenv("SAGE_HNSW_TARGET_MS", "50"))
@@ -22,6 +25,9 @@ async def set_profile(conn, profile_id):
 
 async def test() -> int:
     print(f"[Gate 07] HNSW smoke ({FACT_COUNT} facts, target <{TARGET_MS}ms)")
+    if asyncpg is None:
+        print("  SKIP: asyncpg not installed")
+        return 0
     try:
         conn = await asyncpg.connect(DSN)
     except Exception as exc:

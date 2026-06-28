@@ -3,7 +3,11 @@
 import os
 import sys
 
-import requests
+try:
+    import requests
+except ImportError:
+    print("[Gate 03] SKIP: requests not installed")
+    sys.exit(0)
 
 BASE = os.getenv("SAGE_BASE_URL", "http://127.0.0.1:8744")
 VALID_KEY = os.getenv("SAGE_API_KEY", "")

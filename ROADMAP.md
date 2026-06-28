@@ -1,424 +1,267 @@
-# SAGE v2.0 — Handoff Roadmap
-**Date:** 2026-06-27
-**Status:** Council-Approved (PRD v2.7, 15 rounds)
-**Repo:** github.com/3s10/sage-postgres
+# SAGE v2.0 — Production Completion Roadmap
+
+**Date:** 2026-06-27  
+**Repo:** github.com/3s10/sage-postgres  
+**Target:** Dedicated Linux server (Xeon 6500 dual-CPU, 10GbE) — **not** a developer workstation
 
 ---
 
-## Executive Summary
+## Purpose
 
-SAGE v2.0 is a PostgreSQL-backed memory system for AI agents. It replaces v1.0's SQLite + NumPy brute-force vector search with PostgreSQL 16 + pgvector HNSW indexes + Row-Level Security (RLS). This document contains everything needed to finish, deploy, and operate the system without asking questions.
+SAGE v2.0 is a **centralized memory service** for AI agents. Multiple Hermes (or other) agent instances running on **different VMs or physical machines** connect over your LAN to one PostgreSQL-backed store so they share:
 
-**What works now:** Schema DDL, FastAPI server, migration/ingest scripts (Phase 0–5 fixes applied), validation gate suite.
-**What still requires your environment:** Live PostgreSQL 16 + pgvector, login roles mapped to `sage_app` / `sage_migrator`, TLS certs, pgAudit cluster config.
-**Status:** NOT PRODUCTION READY until gates pass against your deployment target.
+- Semantic facts and vector search (pgvector HNSW)
+- Episodic conversation history
+- Knowledge graph nodes/edges
+- Agent feedback on memory quality
 
----
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────┐
-│  Hermes Agent (2 instances)                             │
-│  ┌──────────────┐    ┌──────────────┐                  │
-│  │ Dell R740    │    │ Ryzen 9 AI   │                  │
-│  │ (Cloud LLMs) │    │ (Local LLMs) │                  │
-│  └──────┬───────┘    └──────┬───────┘                  │
-│         │                   │                          │
-│         └─────────┬─────────┘                          │
-│                   │                                    │
-│              ┌────▼────┐                               │
-│              │ nginx   │  TLS 1.3, port 8743           │
-│              │ (proxy)│                                │
-│              └────┬────┘                               │
-│                   │                                    │
-│              ┌────▼────┐                               │
-│              │ FastAPI │  Uvicorn, port 8744            │
-│              │ MCP Svr │                                │
-│              └────┬────┘                               │
-│                   │                                    │
-│              ┌────▼──────────────┐                    │
-│              │ PostgreSQL 16     │                    │
-│              │ + pgvector        │                    │
-│              │ + pgAudit         │                    │
-│              └───────────────────┘                    │
-└─────────────────────────────────────────────────────────┘
-```
-
-### Design Principles
-
-1. **Security by default:** RLS enforced on every table. No tenant can read another's data.
-2. **Minimal dependencies:** Only 7 server dependencies. No Alembic, no slowapi, no pgvector-python.
-3. **Offline embeddings:** Sentence-transformers runs in the ingest worker, not the server.
-4. **Resumable migration:** Batched checkpointing with advisory locks.
-5. **Immutable audit:** pgAudit → rsyslog → SIEM. No in-DB audit log.
+Each **profile** is an isolation boundary (tenant). Agents that should share memory use the **same profile / API key**. Agents that must stay isolated get separate profiles.
 
 ---
 
-## File Structure
+## Current Status
 
-```
-sage-postgres/
-├── README.md                    # Project overview (keep current)
-├── LICENSE                      # MIT
-├── .env.example                 # Environment variable template
-│
-├── schema/                      # PostgreSQL DDL (buildable in order)
-│   ├── 00_extensions.sql        # ROLES FIRST + pgvector, uuid-ossp
-│   ├── 01_profiles.sql            # Tenant profiles + API keys
-│   ├── 02_graph.sql             # Nodes, edges, composite FKs
-│   ├── 02_pgaudit.sql           # Post-restart pgAudit setup
-│   ├── 03_semantic.sql          # Facts, embeddings, HNSW index
-│   ├── 04_episodic.sql          # Conversations, messages, attachments
-│   ├── 05_feedback.sql          # Feedback with partial indexes
-│   ├── 06_migration_state.sql   # Checkpoint tracking
-│   ├── 07_roles.sql             # Grants + verify_api_key function
-│   └── deploy_schema.sh         # Ordered deployment script
-│
-├── src/                         # Python source code
-│   ├── sage_mcp_server.py       # FastAPI MCP server (13 endpoints)
-│   ├── sage_migrate.py         # SQLite → PostgreSQL migration
-│   ├── hermes_ingest.py        # Hermes memory ingestion
-│   ├── requirements-server.txt  # Server dependencies (7 packages)
-│   └── requirements-ingest.txt  # Ingest dependencies (5 packages)
-│
-├── config/                      # Infrastructure config
-│   ├── sage_nginx.conf         # TLS reverse proxy
-│   └── sage-mcp.service        # systemd unit
-│
-├── tests/                       # Validation gate scripts
-│   ├── gate_01_schema_verify.py
-│   ├── gate_01_rls_isolation.py
-│   ├── gate_02_api_key.py
-│   ├── gate_03_pitr_restore.sh
-│   ├── gate_04_connection_stress.py
-│   ├── gate_05_pgaudit_e2e.sh
-│   ├── gate_06_migration_dryrun.sh
-│   ├── gate_07_hnsw_perf.py
-│   ├── gate_08_health_probe.py
-│   └── gate_09_tls_validate.sh
-│
-├── docs/
-│   ├── TECHNICAL_SPECIFICATION.md  # Zero-assumption docs
-│   └── MIGRATION.md              # v1.0 → v2.0 migration guide
-│
-└── reviews/                     # Council + adversarial review history
-    ├── adversarial_review_v2.7.md
-    ├── ponytail_adversarial_review.md
-    └── ...
-```
+| Area | Status |
+|:---|:---|
+| Schema DDL, RLS, roles | Done — deploy with `schema/deploy_schema.sh` |
+| FastAPI MCP server (13 endpoints) | Done — needs server install + systemd |
+| Migration + Hermes ingest scripts | Done — run on server or jump host with v1 data |
+| Validation gates (`gate_00`–`gate_09`) | Done — **must pass on production host** |
+| Server deployment docs | This roadmap + `docs/DEPLOYMENT.md` |
+| Multi-agent ops playbook | `docs/OPERATIONS.md` |
+| Recommended future features | Section below + `docs/OPERATIONS.md` |
+
+**Verdict:** Code-complete for v2.0 core. **Not production-ready** until gates pass on the deployment server and Hermes agents are pointed at the live endpoint.
 
 ---
 
-## Phase 1: PostgreSQL Setup (Required First)
+## Deployment Topology (Your Hardware)
 
-### 1.1 Install PostgreSQL 16 + Extensions
+Recommended layout on the Xeon 6500 host with 10GbE:
 
-```bash
-# Ubuntu/Debian
-sudo apt update
-sudo apt install postgresql-16 postgresql-16-pgaudit postgresql-16-pgvector
-
-# Enable pgAudit (requires restart)
-sudo sed -i "s/#shared_preload_libraries = ''/shared_preload_libraries = 'pgaudit'/" /etc/postgresql/16/main/postgresql.conf
-sudo systemctl restart postgresql
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Xeon 6500 dual-CPU host (10GbE)                                        │
+│                                                                         │
+│  ┌─────────────────────────────┐   ┌─────────────────────────────┐     │
+│  │  VM: sage-server            │   │  VM: hermes-main            │     │
+│  │  ─────────────────          │   │  ───────────────            │     │
+│  │  PostgreSQL 16 + pgvector   │   │  Hermes agent (primary)     │     │
+│  │  FastAPI (:8744 loopback)   │◄──│  connects via TLS :8743     │     │
+│  │  nginx TLS (:8743)          │   │  embedding client-side      │     │
+│  │  pgAudit → rsyslog          │   └─────────────────────────────┘     │
+│  └──────────────▲──────────────┘                                        │
+│                 │ 10GbE / private VLAN                                   │
+│  ┌──────────────┴──────────────┐   ┌─────────────────────────────┐     │
+│  │  Other agent VMs / machines │   │  Optional: PgBouncer        │     │
+│  │  (Hermes, tools, batch jobs)│   │  if >20 concurrent agents   │     │
+│  └─────────────────────────────┘   └─────────────────────────────┘     │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 1.2 Create Database and Roles
+**Rules:**
 
-```bash
-# As postgres superuser
-sudo -u postgres psql <<'EOF'
-CREATE DATABASE sage;
-\c sage
-\i schema/00_extensions.sql
-\i schema/01_profiles.sql
-\i schema/02_graph.sql
-\i schema/03_semantic.sql
-\i schema/04_episodic.sql
-\i schema/05_feedback.sql
-\i schema/06_migration_state.sql
-\i schema/07_roles.sql
-EOF
+1. **PostgreSQL listens only on the sage-server VM** (private IP). Never expose port 5432 to the LAN or internet.
+2. **Agents talk only to nginx** on `https://<sage-server>:8743`.
+3. **Embeddings are computed on the agent** (or ingest worker), not on the SAGE server — the API accepts pre-computed 384-dim vectors.
+4. **One shared profile** for agents that should see the same memory; tag writes with `source` / `metadata.agent_id` for attribution.
 
-# Then restart PostgreSQL and run pgAudit setup
-sudo systemctl restart postgresql
-sudo -u postgres psql -d sage -f schema/02_pgaudit.sql
-```
-
-**Critical:** Schema files MUST run in order. `00_extensions.sql` creates roles before any table references them. `07_roles.sql` only does grants — roles already exist.
-
-### 1.3 Verify Schema Deployment
-
-```bash
-# Check all tables exist with RLS
-sudo -u postgres psql -d sage -c "
-SELECT tablename, rowsecurity, forcerowsecurity
-FROM pg_tables
-WHERE schemaname = 'public'
-ORDER BY tablename;
-"
-
-# Expected: All tables show rls=true, forcerowsecurity=true
-```
+Full install steps: **`docs/DEPLOYMENT.md`**.
 
 ---
 
-## Phase 2: Server Deployment
+## Completion Phases
 
-### 2.1 Install Dependencies
+### Phase 1 — Server VM provisioning (Day 1)
 
-```bash
-cd src/
-pip install -r requirements-server.txt
-```
+- [ ] Create `sage-server` VM (Ubuntu 24.04 LTS recommended)
+  - **RAM:** 32 GB minimum for PostgreSQL + HNSW (64 GB preferred on dual-Xeon)
+  - **Disk:** NVMe, 100 GB+ for DB + WAL; separate volume for backups
+  - **vCPU:** 8+ cores (PostgreSQL benefits from parallel query / maintenance)
+- [ ] Create `hermes-main` VM on same host (separate from sage-server)
+- [ ] Configure private network / VLAN between VMs (10GbE bridge)
+- [ ] Set static IP for sage-server (e.g. `10.0.10.10`)
+- [ ] Firewall on sage-server: allow **8743/tcp** from agent subnet only; deny 5432 inbound from LAN
+- [ ] NTP/chrony synced on all VMs
+- [ ] Create `sage` system user for the API service
 
-### 2.2 Configure Environment
-
-```bash
-cp .env.example .env
-# Edit .env:
-# SAGE_DSN=postgresql://sage_app:change_me@localhost:5432/sage
-# SAGE_HOST=127.0.0.1
-# SAGE_PORT=8744
-```
-
-### 2.3 Create First Profile (API Key)
-
-```bash
-python3 -c "
-import uuid, argon2
-ph = argon2.PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
-key = str(uuid.uuid4()).replace('-', '')
-hash = ph.hash(key)
-prefix = key[:8]
-print(f'API Key: {key}')
-print(f'Prefix: {prefix}')
-print(f'Hash: {hash}')
-"
-
-# Insert into PostgreSQL
-sudo -u postgres psql -d sage -c "
-INSERT INTO profiles (name, api_key_prefix, api_key_hash)
-VALUES ('default', '<prefix>', '<hash>');
-"
-```
-
-### 2.4 Run Server
-
-```bash
-# Development
-uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
-
-# Production (with nginx TLS)
-sudo cp config/sage_nginx.conf /etc/nginx/sites-available/sage
-sudo ln -s /etc/nginx/sites-available/sage /etc/nginx/sites-enabled/
-sudo systemctl restart nginx
-sudo cp config/sage-mcp.service /etc/systemd/system/
-sudo systemctl enable --now sage-mcp
-```
-
-### 2.5 Verify Server
-
-```bash
-curl -H "X-API-Key: <your-key>" http://localhost:8744/health
-curl -H "X-API-Key: <your-key>" http://localhost:8744/api/v1/memory/search \
-  -H "Content-Type: application/json" \
-  -d '{"query": "test", "limit": 5}'
-```
+**Exit criteria:** Agent VM can `ping` sage-server; port 5432 not reachable from agent VM.
 
 ---
 
-## Phase 3: Migration from v1.0 (SQLite)
+### Phase 2 — PostgreSQL + schema (Day 1–2)
 
-### 3.1 Prerequisites
+- [ ] Install PostgreSQL 16, pgvector, pgAudit (see `docs/DEPLOYMENT.md`)
+- [ ] Tune `postgresql.conf` for server RAM (shared_buffers, work_mem, maintenance_work_mem)
+- [ ] Enable pgAudit (`shared_preload_libraries`), restart, run `schema/02_pgaudit.sql`
+- [ ] Create database `sage`
+- [ ] Set login passwords for `sage_app`, `sage_migrator`, `sage_schema_owner`
+- [ ] Deploy schema: `bash schema/deploy_schema.sh "postgresql://postgres@localhost/sage"`
+- [ ] Run **Gate 00** and **Gate 01** — must PASS (not skip)
 
-- SAGE v1.0 SQLite databases in `~/.hermes/sage/`
-- PostgreSQL schema deployed (Phase 1)
-- Server running (Phase 2)
-
-### 3.2 Dry Run
-
-```bash
-export SAGE_DSN="postgresql://sage_app:change_me@localhost:5432/sage"
-python3 src/sage_migrate.py --dry-run --profile default
-```
-
-### 3.3 Execute Migration
-
-```bash
-# Make SQLite read-only first
-chmod 444 ~/.hermes/sage/*.db
-
-# Run migration
-python3 src/sage_migrate.py --profile default
-
-# Check output for "CHECKSUM: ALL MATCH"
-```
-
-### 3.4 Verify Migration
-
-```bash
-# Row counts should match
-sudo -u postgres psql -d sage -c "
-SELECT 'nodes' as table, COUNT(*) FROM nodes
-UNION ALL SELECT 'edges', COUNT(*) FROM edges
-UNION ALL SELECT 'facts', COUNT(*) FROM facts
-UNION ALL SELECT 'conversations', COUNT(*) FROM conversations
-UNION ALL SELECT 'messages', COUNT(*) FROM messages;
-"
-```
+**Exit criteria:** `verify_schema.sql` all checks OK; Gate 01 PASS.
 
 ---
 
-## Phase 4: Hermes Integration
+### Phase 3 — SAGE API + TLS (Day 2)
 
-### 4.1 Ingest Existing Memories
+- [ ] Install Python 3.12+, venv at `/opt/sage-mcp`
+- [ ] `pip install -r src/requirements-server.txt`
+- [ ] Copy `.env.example` → `/opt/sage-mcp/.env`, set `SAGE_DSN`
+- [ ] Issue TLS cert (internal CA or mkcert for lab; step-ca for prod)
+- [ ] Install `config/sage_nginx.conf`, set `server_name` to sage-server FQDN/IP
+- [ ] Install `config/sage-mcp.service`, enable systemd
+- [ ] Create first **shared memory profile** + API key (see `docs/DEPLOYMENT.md`)
+- [ ] Run **Gate 03**, **Gate 08**, **Gate 09** — must PASS
 
-```bash
-# Ingest from Hermes state.db + §-delimited files
-python3 src/hermes_ingest.py \
-  --db ~/.hermes/state.db \
-  --memories ~/.hermes/memory/user.md \
-  --profile <profile_id>
-```
-
-### 4.2 Configure Hermes to Use SAGE
-
-In Hermes config, set memory provider to PostgreSQL:
-```yaml
-memory:
-  provider: sage_postgres
-  dsn: postgresql://sage_app:change_me@localhost:5432/sage
-  api_key: <your-key>
-```
+**Exit criteria:** `curl -k https://<sage-server>:8743/health` returns 200 from agent VM.
 
 ---
 
-## Phase 5: Validation Gates
+### Phase 4 — Agent integration (Day 2–3)
 
-Run these before declaring production-ready:
+- [ ] Create **general-shared** profile for remote Ollama + cloud agents (`pii_policy: reject` in metadata)
+- [ ] Keep local sensitive agents on **separate profile** or local SQLite — see `docs/DATA_GOVERNANCE.md`
+- [ ] Set `SAGE_PII_POLICY=reject` in `/opt/sage-mcp/.env`
+- [ ] Disable episodic sync to SAGE for cloud agents (semantic facts only, sanitized)
+- [ ] Verify agent can search/store (manual curl or Hermes session)
+- [ ] Run **Gate 02** (RLS — create second profile to confirm isolation)
+- [ ] Run **Gate 04** (connection stress — simulates multi-agent load)
 
-```bash
-cd tests/
-
-# Gate 1: Schema correctness
-python3 gate_01_schema_verify.py
-
-# Gate 2: RLS isolation (creates test tenant, verifies no cross-read)
-python3 gate_01_rls_isolation.py
-
-# Gate 3: API key validation
-python3 gate_02_api_key.py
-
-# Gate 4: PITR restore test
-bash gate_03_pitr_restore.sh
-
-# Gate 5: Connection pool stress
-python3 gate_04_connection_stress.py
-
-# Gate 6: pgAudit logging
-bash gate_05_pgaudit_e2e.sh
-
-# Gate 7: Migration dry-run
-bash gate_06_migration_dryrun.sh
-
-# Gate 8: HNSW index performance
-python3 gate_07_hnsw_perf.py
-
-# Gate 9: Health probe
-python3 gate_08_health_probe.py
-
-# Gate 10: TLS validation
-bash gate_09_tls_validate.sh
-```
-
-**Note:** Gates 1-10 are defined but not yet executed against a live PostgreSQL instance. They are the acceptance criteria for production.
+**Exit criteria:** Two agent VMs read the same fact after one agent stores it.
 
 ---
 
-## Known Issues & Blockers
+### Phase 5 — Validation gates (Day 3)
 
-| Issue | Status | Workaround |
+Run on **sage-server** (with venv + deps):
+
+```bash
+cd /opt/sage-mcp
+python3 -m venv .venv
+.venv/bin/pip install -r src/requirements-server.txt -r src/requirements-migrate.txt requests
+export SAGE_DSN="postgresql://sage_app:***@localhost/sage"
+export SAGE_BASE_URL="https://127.0.0.1:8743"
+export SAGE_API_KEY="<your-key>"
+.venv/bin/python tests/run_all_gates.py
+```
+
+| Gate | Must pass? | Notes |
+|:---|:---:|:---|
+| 00 DDL deploy | Yes | Re-run after any schema change |
+| 01 Schema | Yes | |
+| 02 RLS isolation | Yes | |
+| 03 API key | Yes | Set `SAGE_API_KEY` |
+| 04 Connection stress | Yes | Proxy for multi-agent concurrency |
+| 05 pgAudit | Yes | Confirm rsyslog receives audit lines |
+| 06 Migration dry-run | If v1 data | Copy `~/.hermes/sage` to server first |
+| 07 HNSW perf | Yes | Tune target with `SAGE_HNSW_TARGET_MS` |
+| 08 Health probe | Yes | |
+| 09 TLS | Yes | |
+
+**Exit criteria:** `run_all_gates.py` exit 0 with zero FAIL lines.
+
+---
+
+### Phase 6 — Data migration (optional, Day 3–4)
+
+Only if moving from SAGE v1 SQLite:
+
+- [ ] Copy `~/.hermes/sage/` from source machine to sage-server
+- [ ] `chmod 444` SQLite files (read-only safety)
+- [ ] Dry run: `sage_migrate.py --dry-run --sage-dir ... --profile <uuid>`
+- [ ] Live migration with `SAGE_MIGRATE_DSN` (migrator role)
+- [ ] Hermes ingest: `hermes_ingest.py --db state.db --memories ...`
+- [ ] Verify row counts + embedding counts
+
+See **`docs/MIGRATION.md`**.
+
+---
+
+### Phase 7 — Production hardening (Day 4–5)
+
+- [ ] **Backups:** daily `pg_dump` + WAL archiving for PITR (Gate 03 PITR script when added)
+- [ ] **Monitoring:** cron or systemd timer for health + disk + cert expiry (see `docs/OPERATIONS.md`)
+- [ ] **Log rotation:** journald + nginx access logs
+- [ ] **Secrets:** API keys in agent VM secrets store, not plain config in git
+- [ ] **Rate limits:** tune nginx `limit_req` for expected agent count
+- [ ] **Documentation:** record sage-server IP, profile UUIDs, on-call runbook
+
+**Exit criteria:** Backup restore tested once; monitoring alerts on `/health` failure.
+
+---
+
+### Phase 8 — Recommended enhancements (post-v2.0)
+
+Prioritized additions for multi-agent shared memory at scale. Details in **`docs/OPERATIONS.md`**.
+
+| Priority | Item | Why |
 |:---|:---|:---|
-| No live PostgreSQL for integration tests | **BLOCKER** | Run `tests/` gates after deploying PostgreSQL |
-| Lemonade model provider unreachable | External | Use Ollama Cloud for LLM Council |
-| kimi-k2.7-code council member times out on large prompts | Known | Use smaller prompts (<1500 chars) or skip this member |
+| P0 | **Data governance** — profile tiers + `SAGE_PII_POLICY=reject` | Block customer PII on shared tier |
+| P0 | Agent attribution convention (`metadata.agent_id`) | Know which agent wrote what |
+| P0 | Scheduled backup + restore drill | Dual-Xeon box is single point of failure for shared memory |
+| P1 | `/metrics` Prometheus endpoint | Pool saturation, query latency, error rates |
+| P1 | PgBouncer in transaction mode | Many agents × connection pool overhead |
+| P1 | PostgreSQL `pg_stat_statements` + weekly review | Find slow vector queries |
+| P2 | Fact dedup on `text_hash` at ingest | Agents re-storing same memory |
+| P2 | Memory TTL / archival job | Prevent unbounded growth |
+| P2 | mTLS per agent VM | Stronger than shared bearer token on LAN |
+| P3 | Read replica for search | If write load stays on primary |
+| P3 | Graph traversal API | Use existing `nodes`/`edges` from agents |
 
 ---
 
-## Security Checklist
+## Multi-Agent Memory Model
 
-- [ ] `sage_app` role has NOBYPASSRLS
-- [ ] `sage_app` role has NO SELECT on profiles (only EXECUTE on verify_api_key)
- [ ] `verify_api_key` is SECURITY DEFINER, owned by sage_schema_owner
-- [ ] All tables have FORCE ROW LEVEL SECURITY
-- [ ] All RLS policies use `NULLIF(current_setting(...), '')::UUID`
-- [ ] `set_config('app.current_profile_id', ..., true)` called per transaction
-- [ ] Argon2id parameters: time_cost=3, memory=65536, parallelism=4
-- [ ] TLS 1.3 only, HSTS header in nginx
-- [ ] pgAudit logging to rsyslog (not database table)
-- [ ] Rate limiting via nginx (not application layer)
+SAGE does **not** yet have a first-class “agent registry.” Use this pattern today:
 
----
-
-## Operational Runbooks
-
-### Restart Server
-```bash
-sudo systemctl restart sage-mcp
-sudo systemctl status sage-mcp
-```
-
-### Check RLS Status
-```bash
-sudo -u postgres psql -d sage -c "
-SELECT tablename, rowsecurity, forcerowsecurity
-FROM pg_tables WHERE schemaname = 'public';
-"
-```
-
-### Add New Tenant
-```bash
-# Generate API key
-python3 -c "import uuid; print(str(uuid.uuid4()).replace('-', ''))"
-
-# Insert profile (as postgres superuser or via server admin endpoint)
-sudo -u postgres psql -d sage -c "
-INSERT INTO profiles (name, api_key_prefix, api_key_hash)
-VALUES ('new-tenant', '<prefix>', '<argon2id-hash>');
-"
-```
-
-### Backup
-```bash
-# PostgreSQL native backup
-pg_dump -h localhost -U sage_schema_owner -d sage > sage_backup.sql
-
-# For PITR: configure WAL archiving in postgresql.conf
-# archive_command = 'cp %p /backups/wal/%f'
-```
+| Goal | Approach |
+|:---|:---|
+| Agents share non-sensitive memory | One `general-shared` profile, one API key, `SAGE_PII_POLICY=reject` |
+| Local sensitive / customer work | **Separate profile** or local SQLite only — never same key as cloud agents |
+| Agents isolated | Separate profiles, separate API keys |
+| Attribute writes | Set `source` and `metadata.agent_id` on store calls |
+| Block PII/customer data | Server `SAGE_PII_POLICY=reject` + agent sanitization — see **`docs/DATA_GOVERNANCE.md`** |
 
 ---
 
-## Contact & Resources
+## Hardware Notes (Xeon 6500 + 10GbE)
 
-- **Repository:** https://github.com/3s10/sage-postgres (private)
-- **Council infrastructure:** ~/Desktop/llm-council
-- **LLM Council restart:** See /tmp/handoff.md
-- **Hermes state.db:** ~/.hermes/state.db (7 tables: agent_state, checkpoints, memory_metadata, memories, message_history, pending_skills, tool_calls)
+- **Bottleneck is usually RAM and index size**, not network — vector payloads are small; latency matters more than bandwidth on 10GbE.
+- Allocate **≥25% of VM RAM** to PostgreSQL `shared_buffers` (cap ~8 GB unless you have 64+ GB total).
+- Keep PostgreSQL and FastAPI on the **same VM** to avoid network hop for every query; agents stay remote.
+- If the dual-CPU host runs many VMs, **pin vCPUs** for sage-server to reduce noisy-neighbor latency on HNSW queries.
 
 ---
 
-## Council Review History
+## Security Checklist (Production)
 
-| Round | Focus | Verdict |
-|:---|:---|:---|
-| 1-6 | PRD v2.0-v2.6 | REJECT (structural issues) |
-| 7-9 | PRD v2.7 | **APPROVE** |
-| 10-11 | Code review Round 1-2 | REJECT (composite FKs, migration) |
-| 12 | Code review Round 3 | False positive dismissed |
-| 13-14 | Code review Round 4 | REJECT (indexes, comment syntax) |
-| 15 | Code review Round 5 | **UNANIMOUS APPROVE** |
+- [ ] `sage_app` has NOBYPASSRLS
+- [ ] `sage_app` cannot SELECT `profiles` directly (only `verify_api_key`)
+- [ ] All tables FORCE ROW LEVEL SECURITY
+- [ ] PostgreSQL not exposed on LAN
+- [ ] TLS 1.3 only on nginx; cert expiry monitored
+- [ ] pgAudit → rsyslog (not in-DB audit table)
+- [ ] API keys rotated on compromise; per-environment keys (staging vs prod)
 
-**Final council verdict:** All 3 members (glm-5.2, kimi-k2.7-code, qwen3-coder:480b) approved with zero remaining issues.
+---
+
+## Document Index
+
+| Document | Purpose |
+|:---|:---|
+| **ROADMAP.md** (this file) | Completion phases and decisions |
+| **docs/DEPLOYMENT.md** | Step-by-step server install |
+| **docs/DATA_GOVERNANCE.md** | PII / sensitive data control (local vs cloud agents) |
+| **docs/OPERATIONS.md** | Maintenance, monitoring, feature recommendations |
+| **docs/TECHNICAL_SPECIFICATION.md** | API, schema, security reference |
+| **docs/MIGRATION.md** | v1 → v2 data migration |
+| **README.md** | Project overview |
+
+---
+
+## Council / Review History
+
+- PRD v2.7: Council approved (15 rounds)
+- Adversarial audit v3.0: REJECT → Phase 0–5 fixes applied
+- **Next review trigger:** All gates PASS on production server

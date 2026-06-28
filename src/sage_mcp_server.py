@@ -45,6 +45,8 @@ from fastapi.responses import JSONResponse
 from pgvector.asyncpg import register_vector
 from pydantic import BaseModel, Field, field_validator
 
+from pii_guard import PiiPolicy, apply_policy
+
 # ── Configuration ──────────────────────────────────────────────────────────
 
 SAGE_DSN = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
@@ -54,6 +56,7 @@ SAGE_WORKERS = int(os.getenv("SAGE_WORKERS", "1"))
 SAGE_RATE_LIMIT_RPM = int(os.getenv("SAGE_RATE_LIMIT_RPM", "1000"))
 SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
 SAGE_ENV = os.getenv("SAGE_ENV", "development")
+SAGE_PII_POLICY = PiiPolicy(os.getenv("SAGE_PII_POLICY", "reject").lower())
 
 EMBEDDING_DIM = 384
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -196,6 +199,23 @@ def parse_uuid(value: str, *, field: str = "id") -> uuid.UUID:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid UUID for {field}",
         ) from exc
+
+
+def guard_sensitive_text(text: str | None, *, field: str = "text") -> str | None:
+    """Apply SAGE_PII_POLICY before persisting user/agent content."""
+    if text is None or SAGE_PII_POLICY == PiiPolicy.OFF:
+        return text
+    try:
+        cleaned, kinds = apply_policy(text, SAGE_PII_POLICY)
+    except ValueError as exc:
+        logger.warning("PII rejected on %s: %s", field, exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    if kinds and SAGE_PII_POLICY == PiiPolicy.REDACT:
+        logger.info("PII redacted on %s: %s", field, kinds)
+    return cleaned
 
 
 def _search_hit(row: asyncpg.Record) -> dict:
@@ -452,7 +472,8 @@ async def memory_store(request: Request, req: StoreRequest):
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
-    text_hash = hashlib.sha256(req.text.lower().strip().encode()).hexdigest()
+    text = guard_sensitive_text(req.text, field="text")
+    text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
     fact_id = uuid.uuid4()
 
     async with db_transaction(profile_id) as conn:
@@ -470,7 +491,7 @@ async def memory_store(request: Request, req: StoreRequest):
             WHERE facts.text IS DISTINCT FROM EXCLUDED.text
                OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
             """,
-            fact_id, profile_id, req.fact_type, req.text, text_hash,
+            fact_id, profile_id, req.fact_type, text, text_hash,
             req.source, req.confidence, json.dumps(req.metadata),
         )
 
@@ -510,7 +531,8 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
     results = []
     async with db_transaction(profile_id) as conn:
         for fact_req in req.facts:
-            text_hash = hashlib.sha256(fact_req.text.lower().strip().encode()).hexdigest()
+            text = guard_sensitive_text(fact_req.text, field="text")
+            text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
             fact_id = uuid.uuid4()
 
             await conn.execute(
@@ -526,7 +548,7 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                 WHERE facts.text IS DISTINCT FROM EXCLUDED.text
                    OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
                 """,
-                fact_id, profile_id, fact_req.fact_type, fact_req.text, text_hash,
+                fact_id, profile_id, fact_req.fact_type, text, text_hash,
                 fact_req.source, fact_req.confidence, json.dumps(fact_req.metadata),
             )
 
@@ -771,6 +793,8 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
     await check_rate_limit(profile_id)
 
     cid = parse_uuid(conversation_id, field="conversation_id")
+    content = guard_sensitive_text(req.content, field="content")
+    reasoning = guard_sensitive_text(req.reasoning, field="reasoning")
 
     async with db_transaction(profile_id) as conn:
         conv = await conn.fetchrow("SELECT id FROM conversations WHERE id = $1", cid)
@@ -790,10 +814,10 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
                                 tool_call_id, tool_name, tool_calls, token_count, reasoning, metadata)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             """,
-            msg_id, cid, profile_id, seq, req.role, req.content,
+            msg_id, cid, profile_id, seq, req.role, content,
             req.tool_call_id, req.tool_name,
             json.dumps(req.tool_calls) if req.tool_calls else None,
-            req.token_count, req.reasoning, json.dumps(req.metadata),
+            req.token_count, reasoning, json.dumps(req.metadata),
         )
 
     return {"message_id": str(msg_id), "sequence_number": seq}
