@@ -72,14 +72,35 @@ def parse_uuid(value: str, *, label: str = "id") -> uuid.UUID:
         raise ValueError(f"Invalid UUID for {label}: {value!r}") from exc
 
 
-def as_uuid(value: str | None, *, label: str) -> uuid.UUID:
+def as_uuid(value: str | int | None, *, label: str) -> uuid.UUID:
     """Map SQLite IDs to UUIDs; deterministic uuid5 for non-UUID legacy ids."""
     if value is None or value == "":
-        return uuid.uuid4()
+        raise ValueError(f"Missing {label} identifier; migration cannot be deterministic")
+    value_str = str(value)
     try:
-        return uuid.UUID(str(value))
+        return uuid.UUID(value_str)
     except ValueError:
-        return uuid.uuid5(uuid.NAMESPACE_URL, f"sage-migrate:{label}:{value}")
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"sage-migrate:{label}:{value_str}")
+
+
+def count_empty_ids(db_path: Path, table: str, pk_col: str) -> int:
+    if not db_path.exists():
+        return 0
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchone()
+        if row[0] == 0:
+            return 0
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE {pk_col} IS NULL OR {pk_col} = ''",
+            (),
+        ).fetchone()
+        return row[0]
+    finally:
+        conn.close()
 
 
 def sqlite_row(row: sqlite3.Row) -> dict:
@@ -275,7 +296,7 @@ def _guard_field(value: str | None, *, field: str) -> str | None:
 def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
     if store_name == "graph_nodes":
         sqlite_id = str(row.get("id", "") or "")
-        node_id = as_uuid(sqlite_id or None, label="node")
+        node_id = as_uuid(sqlite_id, label="node")
         return (
             node_id,
             sqlite_id,
@@ -288,7 +309,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
         )
     if store_name == "graph_edges":
         sqlite_id = str(row.get("id", "") or "")
-        edge_id = as_uuid(sqlite_id or None, label="edge")
+        edge_id = as_uuid(sqlite_id, label="edge")
         return (
             edge_id,
             sqlite_id,
@@ -304,7 +325,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
         text = _guard_field(row.get("text", ""), field="text") or ""
         text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
         source_id = str(row.get("id", "") or "")
-        fact_id = as_uuid(source_id or None, label="fact")
+        fact_id = as_uuid(source_id, label="fact")
         return (
             fact_id,
             source_id,
@@ -319,7 +340,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
         )
     if store_name == "episodic_conversations":
         raw_id = str(row.get("id", "") or "")
-        conv_id = as_uuid(raw_id or None, label="conversation")
+        conv_id = as_uuid(raw_id, label="conversation")
         return (
             conv_id,
             row.get("hermes_session_id", raw_id),
@@ -331,7 +352,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
         )
     if store_name == "episodic_messages":
         raw_id = str(row.get("id", "") or "")
-        msg_id = as_uuid(raw_id or None, label="message")
+        msg_id = as_uuid(raw_id, label="message")
         return (
             msg_id,
             coerce_uuid(row.get("conversation_id"), field="conversation_id"),
@@ -349,7 +370,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
         )
     if store_name == "feedback":
         raw_id = str(row.get("id", "") or "")
-        fb_id = as_uuid(raw_id or None, label="feedback")
+        fb_id = as_uuid(raw_id, label="feedback")
         return (
             fb_id,
             profile_id,
@@ -399,6 +420,14 @@ async def migrate_store(
     stats = MigrationStats(store=store_name)
     db_path = sqlite_paths[store_name]
     lock_id = get_advisory_lock_id(store_name)
+    # verify source data has stable identifiers
+    table, pk_col = table_map[store_name]
+    empty = count_empty_ids(db_path, table, pk_col)
+    if empty > 0:
+        raise SystemExit(
+            f"Migration blocked: {empty} rows in {store_name} have empty {pk_col}. "
+            "Backfill IDs before migration."
+        )
 
     async with pool.acquire() as conn:
         await conn.execute("SELECT pg_advisory_lock($1)", lock_id)

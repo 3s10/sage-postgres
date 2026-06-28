@@ -10,6 +10,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import struct
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,17 @@ EMBEDDING_DIM = 384
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 SECTION_DELIMITER = "\n§\n"
 MAX_SECTION_LENGTH = 65536
+
+
+def _build_session_metadata(row_dict: dict, *, guard: bool = False) -> str:
+    out = {}
+    for k, v in row_dict.items():
+        if k in ("id", "started_at", "title", "source"):
+            continue
+        if guard and isinstance(v, str):
+            v = guard_text(v, field=f"metadata.{k}") or v
+        out[k] = v
+    return json.dumps(out)
 
 
 def sqlite_dict(row: sqlite3.Row) -> dict:
@@ -75,6 +87,24 @@ class EmbeddingGenerator:
         return embedding.tolist()
 
 
+
+
+def _profile_lock_key(profile_id: str) -> int:
+    """Convert profile UUID to a signed 64-bit advisory-lock key."""
+    return int(uuid.UUID(profile_id).bytes[-8:].hex(), 16) % (2**63)
+
+
+async def _acquire_profile_lock(conn: asyncpg.Connection, profile_id: str) -> None:
+    key = _profile_lock_key(profile_id)
+    # pg Advisory locks are 64-bit signed; use negative to avoid collisions with app locks
+    await conn.execute("SELECT pg_advisory_lock($1::bigint)", key)
+
+
+async def _release_profile_lock(conn: asyncpg.Connection, profile_id: str) -> None:
+    key = _profile_lock_key(profile_id)
+    await conn.execute("SELECT pg_advisory_unlock($1::bigint)", key)
+
+
 async def ingest_sessions(sqlite_path: str, profile_id: str, conn: asyncpg.Connection) -> dict[str, str]:
     sqlite_conn = sqlite3.connect(sqlite_path)
     sqlite_conn.row_factory = sqlite3.Row
@@ -85,8 +115,13 @@ async def ingest_sessions(sqlite_path: str, profile_id: str, conn: asyncpg.Conne
     batch = []
 
     for row in cursor:
-        sage_id = str(uuid.uuid4())
         hermes_id = row["id"]
+        if hermes_id is None or str(hermes_id) == "":
+            raise ValueError("Session row has empty id")
+        sage_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"sage-ingest:{profile_id}:{hermes_id}",
+        ))
         session_map[hermes_id] = sage_id
         batch.append({
             "id": sage_id,
@@ -95,10 +130,7 @@ async def ingest_sessions(sqlite_path: str, profile_id: str, conn: asyncpg.Conne
             "title": row_get(row, "title"),
             "source": row_get(row, "source", "cli"),
             "started_at": datetime.fromtimestamp(row["started_at"], tz=timezone.utc),
-            "metadata": json.dumps({
-                k: v for k, v in sqlite_dict(row).items()
-                if k not in ("id", "started_at", "title", "source")
-            }),
+            "metadata": _build_session_metadata(sqlite_dict(row)),
         })
 
         if len(batch) >= BATCH_SIZE:
