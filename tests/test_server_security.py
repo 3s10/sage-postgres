@@ -1,0 +1,88 @@
+import os
+
+"""Security tests for sage_mcp_server."""
+import asyncpg
+import pytest
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_sql_injection_fact_type_literal_blocked(client):
+    response = client.post("/api/v1/memory/search", json={
+        "fact_type": "concept' UNION SELECT * FROM profiles --",
+        "embedding": [0.0] * 384,
+        "top_k": 5,
+    })
+    assert response.status_code == 422
+    assert "fact_type" in response.json()["detail"][0].get("loc", [])
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_pii_reject_returns_422(client):
+    response = client.post("/api/v1/memory/store", json={
+        "text": "my ssn is 078-05-1120",
+        "embedding": [0.0] * 384,
+        "fact_type": "concept",
+    })
+    assert response.status_code == 422
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_pydantic_validation_error_not_swallowed(client):
+    response = client.post("/api/v1/memory/store", json={
+        "text": "safe text",
+        "embedding": [0.0] * 5,
+        "fact_type": "concept",
+    })
+    assert response.status_code == 422
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_no_api_key_prefix_logged(caplog, client):
+    with caplog.at_level("WARNING", logger="sage"):
+        client.post("/api/v1/memory/search", headers={"Authorization": "Bearer notavalidkey"}, json={
+            "embedding": [0.0] * 384,
+            "top_k": 5,
+        })
+    for line in caplog.text.splitlines():
+        assert "notavalidkey" not in line
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_metadata_size_limit_enforced(client):
+    response = client.post("/api/v1/memory/store", json={
+        "text": "x",
+        "embedding": [0.0] * 384,
+        "fact_type": "concept",
+        "metadata": {"k": "x" * 70000},
+    })
+    assert response.status_code == 422
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_batch_size_limit_enforced(client):
+    response = client.post("/api/v1/memory/batch_store", json={
+        "facts": [{"text": "x", "embedding": [0.0] * 384, "fact_type": "concept"}] * 101,
+    })
+    assert response.status_code == 422
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_db_error_does_not_leak_sql(client):
+    from unittest.mock import AsyncMock
+    import sage_mcp_server
+
+    bad_pool = AsyncMock()
+    bad_pool.acquire.side_effect = asyncpg.PostgresError("SELECT * FROM secrets")
+    old_pool = sage_mcp_server._pool
+    sage_mcp_server._pool = bad_pool
+    try:
+        response = client.post("/api/v1/memory/search", json={
+            "embedding": [0.0] * 384,
+            "top_k": 5,
+        })
+        assert response.status_code == 503
+        assert "SELECT" not in response.text
+        assert "secrets" not in response.text
+        assert response.json()["request_id"] != "-"
+    finally:
+        sage_mcp_server._pool = old_pool
