@@ -50,18 +50,38 @@ from sage_guard import DEFAULT_POLICY, guard_text
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
-SAGE_DSN = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
+def _require_dsn() -> str:
+    dsn = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
+    if not dsn or "://" not in dsn:
+        raise SystemExit(f"SAGE_DSN must be a valid PostgreSQL connection string, got {dsn!r}")
+    return dsn
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, str(default))
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{name} must be an integer, got {raw!r}") from exc
+
+
+SAGE_DSN = _require_dsn()
 SAGE_HOST = os.getenv("SAGE_HOST", "127.0.0.1")
-SAGE_PORT = int(os.getenv("SAGE_PORT", "8744"))
-SAGE_WORKERS = int(os.getenv("SAGE_WORKERS", "1"))
-SAGE_RATE_LIMIT_RPM = int(os.getenv("SAGE_RATE_LIMIT_RPM", "1000"))
+SAGE_PORT = _env_int("SAGE_PORT", 8744)
+SAGE_WORKERS = _env_int("SAGE_WORKERS", 1)
+if SAGE_WORKERS > 1 and not os.getenv("SAGE_RATE_LIMIT_BACKEND"):
+    raise SystemExit(
+        "In-memory rate limiting is unsafe with SAGE_WORKERS > 1. "
+        "Set SAGE_WORKERS=1 or configure a shared rate-limit backend."
+    )
+SAGE_RATE_LIMIT_RPM = _env_int("SAGE_RATE_LIMIT_RPM", 1000)
 SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
 SAGE_ENV = os.getenv("SAGE_ENV", "development")
 SAGE_PII_POLICY = DEFAULT_POLICY
 
 EMBEDDING_DIM = 384
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-API_KEY_PREFIX_LEN = 16
+API_KEY_PREFIX_LEN = 8
 MAX_METADATA_SIZE = 65536  # bytes
 MAX_BATCH_SIZE = 100
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
@@ -365,6 +385,16 @@ app = FastAPI(
 )
 
 
+
+@app.exception_handler(asyncpg.PostgresError)
+async def postgres_error_handler(request: Request, exc: asyncpg.PostgresError) -> JSONResponse:
+    request_id = _request_id_ctx.get("-")
+    logger.warning("Database error request_id=%s", request_id)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Service unavailable", "request_id": request_id},
+    )
+
 # ── Middleware ───────────────────────────────────────────────────────────────
 
 @app.middleware("http")
@@ -411,56 +441,41 @@ async def readiness_check():
 
 @app.post("/api/v1/memory/search")
 async def memory_search(request: Request, req: SearchRequest):
-    """Semantic nearest-neighbor search over fact embeddings.
-
-    Requires `embedding` (384-dim vector). Optional `query` is logged only.
-
-    Returns: list of {fact_id, text, distance, score, fact_type, source}
-    """
+    """Semantic search across fact embeddings with optional fact_type filter."""
     profile_id = await authenticate(request)
-    await check_rate_limit(profile_id)
-
-    if req.embedding is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="embedding required (384-dim vector); server does not embed query text",
-        )
-
-    if req.query:
-        logger.info("memory/search query text provided (embedding used for search): %s", req.query[:80])
-
-    embedding = req.embedding
-    top_k = req.top_k
-    fact_type_filter = req.fact_type
+    if req.fact_type:
+        await guard_sensitive_text(req.fact_type, field="fact_type")
 
     async with db_transaction(profile_id) as conn:
-        if fact_type_filter:
-            rows = await conn.fetch(
-                """
-                SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
-                       f.fact_type, f.source
-                FROM facts f
-                JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
-                WHERE f.fact_type = $2
-                ORDER BY fe.embedding <=> $1
-                LIMIT $3
-                """,
-                embedding, fact_type_filter, top_k,
-            )
+        params: list = [req.embedding]
+        query = (
+            "SELECT f.id, f.text, fe.embedding <=> $1 AS distance,\n"
+            "       f.fact_type, f.source\n"
+            "FROM facts f\n"
+            "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
+        )
+        if req.fact_type:
+            params.append(req.fact_type)
+            query += "WHERE f.fact_type = $2\n"
         else:
-            rows = await conn.fetch(
-                """
-                SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
-                       f.fact_type, f.source
-                FROM facts f
-                JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
-                ORDER BY fe.embedding <=> $1
-                LIMIT $2
-                """,
-                embedding, top_k,
-            )
+            query += "WHERE TRUE\n"
+        params.append(req.top_k)
+        query += "ORDER BY fe.embedding <=> $1\n"
+        query += "LIMIT $" + str(len(params)) + "\n"
+        rows = await conn.fetch(query, *params)
 
-    return [_search_hit(r) for r in rows]
+    return {
+        "results": [
+            {
+                "id": str(r["id"]),
+                "text": r["text"],
+                "distance": float(r["distance"]),
+                "fact_type": r["fact_type"],
+                "source": r["source"],
+            }
+            for r in rows
+        ]
+    }
 
 
 @app.post("/api/v1/memory/store")
