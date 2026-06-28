@@ -1,53 +1,120 @@
-# SAGE MCP Server
-## SAGE v2.0 PostgreSQL + MCP HTTP Upgrade
+# SAGE v2.0 — PostgreSQL Memory System
 
-FastAPI MCP-compatible HTTP server for SAGE memory access.
+SAGE (Semantic Agent Graph Engine) v2.0 is a PostgreSQL-backed memory system for AI agents. It replaces v1.0's SQLite + NumPy brute-force vector search with PostgreSQL 16 + pgvector HNSW indexes + Row-Level Security (RLS).
 
 ## Architecture
 
-- Uvicorn runs plain HTTP on `localhost:8744`
-- nginx terminates TLS on `0.0.0.0:8743` (handles cert hot-reload)
-- PostgreSQL with pgvector + RLS on Dell R740
+```
+Hermes Agent → nginx (TLS 1.3, :8743) → FastAPI (:8744) → PostgreSQL 16 + pgvector
+```
 
-## Endpoints
+### Design Principles
 
-| Method | Path | Description |
-|:---|:---|:---|
-| POST | `/api/v1/memory/search` | Vector + keyword hybrid search |
-| POST | `/api/v1/memory/store` | Store fact/node/edge |
-| POST | `/api/v1/memory/retrieve` | Retrieve by ID or vector |
-| GET | `/api/v1/memory/context` | Get conversation context |
-| POST | `/api/v1/memory/feedback` | Submit retrieval miss |
-| GET | `/health` | Liveness probe (uncached) |
+1. **Security by default:** RLS enforced on every table. No tenant can read another's data.
+2. **Minimal dependencies:** Only 7 server dependencies. No Alembic, no slowapi, no pgvector-python.
+3. **Offline embeddings:** Sentence-transformers runs in the ingest worker, not the server.
+4. **Resumable migration:** Batched checkpointing with advisory locks.
+5. **Immutable audit:** pgAudit → rsyslog → SIEM. No in-DB audit log.
 
 ## Quick Start
 
+### 1. PostgreSQL Setup
+
 ```bash
-# 1. Install dependencies
-pip install -r requirements.txt
+sudo apt install postgresql-16 postgresql-16-pgaudit postgresql-16-pgvector
+sudo sed -i "s/#shared_preload_libraries = ''/shared_preload_libraries = 'pgaudit'/" /etc/postgresql/16/main/postgresql.conf
+sudo systemctl restart postgresql
 
-# 2. Configure environment
-cp .env.example .env
-# Edit .env with your PostgreSQL DSN and API key
+# Deploy schema (in order — critical)
+cd schema/
+psql -d sage -f 00_extensions.sql   # Roles FIRST
+psql -d sage -f 01_profiles.sql
+psql -d sage -f 02_graph.sql
+psql -d sage -f 03_semantic.sql
+psql -d sage -f 04_episodic.sql
+psql -d sage -f 05_feedback.sql
+psql -d sage -f 06_migration_state.sql
+psql -d sage -f 07_roles.sql
 
-# 3. Run
-python -m uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
-
-# 4. Behind nginx (TLS termination)
-# See nginx.conf example in docs/
+# Restart PostgreSQL, then run pgAudit setup
+sudo systemctl restart postgresql
+psql -d sage -f 02_pgaudit.sql
 ```
 
-## Environment Variables
+### 2. Server Setup
 
-| Variable | Default | Description |
-|:---|:---|:---|
-| `SAGE_DSN` | `postgresql://sage_app:***@localhost/sage_memory` | PostgreSQL connection string |
-| `SAGE_API_KEY` | `change-me` | Bearer token for API access |
-| `SAGE_RATE_LIMIT_RPM` | `100` | Requests per minute per profile |
+```bash
+cd src/
+pip install -r requirements-server.txt
 
-## Schema
+# Create first profile (generates API key)
+python3 -c "
+import uuid, argon2
+ph = argon2.PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+key = str(uuid.uuid4()).replace('-', '')
+print(f'API Key: {key}')
+print(f'Prefix: {key[:8]}')
+print(f'Hash: {ph.hash(key)}')
+"
 
-See `schema/` directory for PostgreSQL DDL.
+# Insert into PostgreSQL, then run
+uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
+```
+
+### 3. Migrate from v1.0
+
+```bash
+# Dry run first
+python3 src/sage_migrate.py --dry-run --profile default
+
+# Execute
+python3 src/sage_migrate.py --profile default
+```
+
+### 4. Ingest Hermes Memories
+
+```bash
+python3 src/hermes_ingest.py \
+  --db ~/.hermes/state.db \
+  --memories ~/.hermes/memory/user.md \
+  --profile <profile_id>
+```
+
+## File Structure
+
+| Path | Purpose |
+|:---|:---|
+| `schema/` | PostgreSQL DDL — deploy in numeric order |
+| `src/sage_mcp_server.py` | FastAPI MCP server (13 endpoints) |
+| `src/sage_migrate.py` | SQLite → PostgreSQL migration |
+| `src/hermes_ingest.py` | Hermes memory ingestion |
+| `config/` | nginx + systemd configs |
+| `tests/` | 10 validation gates |
+| `docs/` | Zero-assumption technical docs |
+| `reviews/` | Council + adversarial review history |
+
+## Documentation
+
+- **ROADMAP.md** — Complete handoff guide with phases, runbooks, security checklist
+- **docs/TECHNICAL_SPECIFICATION.md** — Zero-assumption technical reference
+- **docs/MIGRATION.md** — v1.0 → v2.0 migration guide
+
+## Security
+
+- **Tenant isolation:** RLS + FORCE ROW LEVEL SECURITY on all tables
+- **API keys:** Argon2id-hashed, prefix-indexed, verified via SECURITY DEFINER function
+- **No direct profiles access:** `sage_app` role has `NO SELECT` on profiles table
+- **Audit:** pgAudit → rsyslog → external SIEM (no in-DB audit log)
+- **TLS:** TLS 1.3 only, HSTS header, nginx reverse proxy
+
+## Council Review
+
+This codebase has been through **15 rounds of LLM Council review** (PRD + code):
+- PRD v2.0 → v2.7: Approved after 9 rounds
+- Code review: 5 rounds, unanimous approval from all 3 members
+- Adversarial review: Ponytail + Pocock + Karpathy + Thermonuclear
+
+See `reviews/` for detailed findings and fix history.
 
 ## License
 
