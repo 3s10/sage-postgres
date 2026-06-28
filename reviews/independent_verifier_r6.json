@@ -1,0 +1,21 @@
+{
+  "reviewer": "independent-static-verifier",
+  "pr": "combined-r6-implementation",
+  "checks": {
+    "py_compile": "PASS",
+    "no_sql_fstrings": "PASS",
+    "no_key_logs": "PASS",
+    "tenant_lint": "PASS",
+    "unit_tests": "PASS",
+    "pii_policy_OFF": "PASS",
+    "pii_policy_REJECT": "PASS",
+    "pii_policy_REDACT": "PASS",
+    "pii_policy_INVALID": "PASS (exit)",
+    "pii_policy_empty": "PASS (exit)"
+  },
+  "outcome": "PASS",
+  "notes": [
+    "Live-DB integration tests skipped because no PostgreSQL instance is available (SAGE_TEST_DSN not set).",
+    "Benchmark scripts require SAGE_DSN and are not run in the static gate."
+  ]
+}
