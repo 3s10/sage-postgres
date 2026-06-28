@@ -7,13 +7,15 @@ import os
 import sys
 import time
 
+from helpers import BASE_URL, gate_skip
+
 try:
     import requests
 except ImportError:
     print("[Gate 08] SKIP: requests not installed")
-    sys.exit(0)
+    sys.exit(1 if gate_skip("requests not installed") else 0)
 
-BASE = os.getenv('SAGE_BASE_URL', 'http://127.0.0.1:8744')
+BASE = BASE_URL
 MAX_MS = 100
 
 def test():
@@ -23,8 +25,7 @@ def test():
     try:
         r = requests.get(f'{BASE}/health', timeout=5)
     except requests.exceptions.ConnectionError:
-        print("  SKIP: SAGE MCP server not reachable")
-        return 0
+        return 1 if gate_skip("SAGE MCP server not reachable") else 0
     elapsed_ms = (time.time() - start) * 1000
 
     if r.status_code != 200:

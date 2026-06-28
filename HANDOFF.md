@@ -2,7 +2,7 @@
 **Date:** 2026-06-28
 **Session Owner:** 3s10
 **Repo:** github.com/3s10/sage-postgres
-**HEAD:** 3eac972 — Council Round 7 unanimous approval
+**HEAD:** see git — Council Round 7 verified **7 sampled fixes only** (not full v3.0 closure)
 
 ---
 
@@ -26,7 +26,7 @@
 - Council Round 4: 3 real issues found — all fixed (feedback indexes, comment syntax)
 - Council Round 5: unanimous approval of Round 4 fixes
 - Council Round 6 (v3.0): models demanded inline code again
-- Council Round 7 (v3.0): **unanimous approval** of 7 sampled v3.0 fixes
+- Council Round 7 (v3.0): **APPROVE of 7 sampled fixes** — see `reviews/council_round7_v3.0_verification.md` for unverified items
 
 ### 4. Critical Fixes Applied
 | Issue | Fix |
@@ -35,7 +35,7 @@
 | SHA-256 advisory locks | `src/sage_migrate.py` |
 | `set_config(..., true)` replaces `SET LOCAL` | `src/sage_mcp_server.py` |
 | Feedback migration completeness | `src/sage_migrate.py` |
-| `sage_migrator` role + RLS bypass | `src/sage_migrate.py` |
+| `sage_migrator` role + tenant-scoped writes | `src/sage_migrate.py` |
 | `sqlite3.Row.get()` replaced | `src/hermes_ingest.py` |
 | Attachment FK requires `message_id` | `src/sage_mcp_server.py` |
 | `conversations.updated_at` added | `schema/04_episodic.sql` |

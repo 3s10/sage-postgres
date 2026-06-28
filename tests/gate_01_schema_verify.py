@@ -5,7 +5,7 @@ import asyncio
 import os
 import sys
 
-DSN = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
+from helpers import DSN, gate_skip
 
 REQUIRED_EXTENSIONS = ["pgvector"]
 REQUIRED_TABLES = [
@@ -27,14 +27,12 @@ async def verify_schema() -> bool:
     try:
         import asyncpg
     except ImportError:
-        print("[Gate 01] SKIP: asyncpg not installed")
-        return True
+        return not gate_skip("asyncpg not installed")
 
     try:
         conn = await asyncpg.connect(DSN)
     except Exception as exc:
-        print(f"[Gate 01] SKIP: cannot connect ({exc})")
-        return True
+        return not gate_skip(f"cannot connect ({exc})")
 
     try:
         for ext in REQUIRED_EXTENSIONS:

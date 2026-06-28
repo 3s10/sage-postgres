@@ -4,7 +4,7 @@ import asyncio
 import sys
 import uuid
 
-from helpers import DSN, set_profile, tenant_conn
+from helpers import gate_skip, set_profile, tenant_conn
 
 
 async def worker(profile_id: uuid.UUID, n: int) -> None:
@@ -24,10 +24,10 @@ async def test() -> int:
         await tenant_conn()
     except ImportError:
         print("  SKIP: asyncpg not installed")
-        return 0
+        return 1 if gate_skip("asyncpg not installed") else 0
     except Exception as exc:
         print(f"  SKIP: cannot connect ({exc})")
-        return 0
+        return 1 if gate_skip(f"cannot connect ({exc})") else 0
 
     profile_id = uuid.uuid4()
     concurrent = 20

@@ -66,7 +66,7 @@ sudo apt install postgresql-16 postgresql-16-pgvector postgresql-16-pgaudit ngin
 bash schema/deploy_schema.sh "postgresql://postgres@localhost/sage"
 pip install -r src/requirements-server.txt
 # Configure .env, systemd, nginx TLS
-python3 tests/run_all_gates.py   # must PASS before production
+python3 tests/run_all_gates.py --require-live   # must PASS before production (no skips)
 ```
 
 ---

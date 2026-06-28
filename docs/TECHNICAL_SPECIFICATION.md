@@ -484,11 +484,11 @@ curl -k https://<sage-server-ip>:8743/health
 pgvector must be built and installed. See pgvector documentation.
 pgAudit requires `shared_preload_libraries = 'pgaudit'` in postgresql.conf.
 
-### "RLS bypass detected"
+### "Tenant context missing / RLS empty result"
 
 Check:
 1. FORCE ROW LEVEL SECURITY is enabled on all tables
-2. `app.current_profile_id` is set per transaction
+2. `app.current_profile_id` is set per transaction via `set_config(..., true)`
 3. `verify_api_key()` returns correct profile_id
 
 ### "Migration failed: duplicate key"

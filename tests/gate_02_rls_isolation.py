@@ -5,7 +5,7 @@ import os
 import sys
 import uuid
 
-from helpers import DSN, set_profile, tenant_conn
+from helpers import DSN, gate_skip, set_profile, tenant_conn
 
 SCHEMA_DSN = os.getenv("SAGE_SCHEMA_DSN", DSN)
 
@@ -39,10 +39,10 @@ async def test() -> int:
         conn = await tenant_conn()
     except ImportError:
         print("  SKIP: asyncpg not installed")
-        return 0
+        return 1 if gate_skip("asyncpg not installed") else 0
     except Exception as exc:
         print(f"  SKIP: cannot connect ({exc})")
-        return 0
+        return 1 if gate_skip(f"cannot connect ({exc})") else 0
 
     profile_a = uuid.uuid4()
     profile_b = uuid.uuid4()

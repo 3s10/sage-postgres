@@ -3,13 +3,15 @@
 import os
 import sys
 
+from helpers import BASE_URL, gate_skip
+
 try:
     import requests
 except ImportError:
     print("[Gate 03] SKIP: requests not installed")
-    sys.exit(0)
+    sys.exit(1 if gate_skip("requests not installed") else 0)
 
-BASE = os.getenv("SAGE_BASE_URL", "http://127.0.0.1:8744")
+BASE = BASE_URL
 VALID_KEY = os.getenv("SAGE_API_KEY", "")
 EMBEDDING = [0.0] * 384
 
@@ -21,7 +23,7 @@ def test() -> int:
         r = requests.get(f"{BASE}/health", timeout=5)
     except requests.RequestException as exc:
         print(f"  SKIP: server not reachable ({exc})")
-        return 0
+        return 1 if gate_skip(f"server not reachable ({exc})") else 0
 
     if r.status_code != 200:
         print(f"  FAIL: /health returned {r.status_code}")

@@ -24,16 +24,20 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import sys
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import asyncpg
 import numpy as np
+from argon2 import PasswordHasher
 from pgvector.asyncpg import register_vector
+
+from sage_db import tenant_transaction
+from sage_guard import guard_text
 
 DEFAULT_MIGRATE_DSN = "postgresql://sage_migrator@localhost/sage"
 DEFAULT_SAGE_DIR = os.path.expanduser("~/.hermes/sage")
@@ -41,6 +45,7 @@ BATCH_SIZE = 500
 MIGRATION_VERSION = "2026-06-27_v2"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 EMBEDDING_DIM = 384
+EMBEDDING_MISSING_MAX_RATIO = 0.05
 
 STORE_DB = {
     "graph_nodes": "graph_store.db",
@@ -100,22 +105,6 @@ def compute_checksum(rows: list[dict]) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-@asynccontextmanager
-async def tenant_transaction(conn: asyncpg.Connection, profile_id: str):
-    tr = conn.transaction()
-    await tr.start()
-    try:
-        await conn.execute(
-            "SELECT set_config('app.current_profile_id', $1, true)",
-            profile_id,
-        )
-        yield conn
-        await tr.commit()
-    except Exception:
-        await tr.rollback()
-        raise
-
-
 async def resolve_profile_id(
     pool: asyncpg.Pool,
     profile_arg: str,
@@ -149,6 +138,10 @@ async def resolve_profile_id(
         raise SystemExit("--create-profile requires SAGE_SCHEMA_DSN (schema owner connection)")
 
     new_id = uuid.uuid4()
+    ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+    api_key = secrets.token_hex(32)
+    prefix = api_key[:16]
+    key_hash = ph.hash(api_key)
     owner_pool = await asyncpg.create_pool(dsn=schema_dsn, min_size=1, max_size=2)
     try:
         async with owner_pool.acquire() as conn:
@@ -159,12 +152,13 @@ async def resolve_profile_id(
                 """,
                 new_id,
                 name,
-                "pending_prefix__",
-                "$argon2id$v=19$m=65536,t=3,p=4$PLACEHOLDER$PLACEHOLDER",
+                prefix,
+                key_hash,
             )
     finally:
         await owner_pool.close()
-    print(f"  Created profile {name} → {new_id} (set API key before serving traffic)")
+    print(f"  Created profile {name} → {new_id}")
+    print(f"  API_KEY (save before serving traffic): {api_key}")
     return str(new_id)
 
 
@@ -272,6 +266,12 @@ def coerce_uuid(value: str | None, *, field: str) -> uuid.UUID | None:
     return as_uuid(value, label=field)
 
 
+def _guard_field(value: str | None, *, field: str) -> str | None:
+    if value is None:
+        return None
+    return guard_text(str(value), field=field)
+
+
 def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
     if store_name == "graph_nodes":
         sqlite_id = str(row.get("id", "") or "")
@@ -281,7 +281,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             sqlite_id,
             profile_id,
             row.get("node_type", "entity"),
-            row.get("label", ""),
+            _guard_field(row.get("label", ""), field="label") or "",
             json.dumps(row.get("properties", {})),
             row.get("created_at", "1970-01-01T00:00:00"),
             row.get("updated_at", "1970-01-01T00:00:00"),
@@ -301,7 +301,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("created_at", "1970-01-01T00:00:00"),
         )
     if store_name == "semantic_facts":
-        text = row.get("text", "")
+        text = _guard_field(row.get("text", ""), field="text") or ""
         text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
         source_id = str(row.get("id", "") or "")
         fact_id = as_uuid(source_id or None, label="fact")
@@ -338,12 +338,12 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             profile_id,
             row.get("sequence_number", 0),
             row.get("role", "user"),
-            row.get("content", ""),
+            _guard_field(row.get("content", ""), field="content") or "",
             row.get("tool_call_id"),
             row.get("tool_name"),
             json.dumps(row.get("tool_calls", [])),
             row.get("token_count"),
-            row.get("reasoning"),
+            _guard_field(row.get("reasoning"), field="reasoning"),
             json.dumps(row.get("metadata", {})),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
@@ -356,11 +356,11 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             coerce_uuid(row.get("fact_id"), field="fact_id"),
             coerce_uuid(row.get("conversation_id"), field="conversation_id"),
             coerce_uuid(row.get("message_id"), field="message_id"),
-            row.get("query", ""),
-            row.get("expected_result"),
-            row.get("actual_result"),
+            _guard_field(row.get("query", ""), field="query") or "",
+            _guard_field(row.get("expected_result"), field="expected_result"),
+            _guard_field(row.get("actual_result"), field="actual_result"),
             row.get("rating"),
-            row.get("notes"),
+            _guard_field(row.get("notes"), field="notes"),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
     raise ValueError(f"Unknown store: {store_name}")
@@ -410,6 +410,7 @@ async def migrate_store(
             )
             resume_from = checkpoint or ""
             print(f"  [{store_name}] Resuming from checkpoint: {resume_from or 'START'}")
+            dry_run_probed = False
 
             while True:
                 batch = fetch_sqlite_batch(db_path, store_name, resume_from, BATCH_SIZE)
@@ -421,6 +422,20 @@ async def migrate_store(
 
                 if dry_run:
                     print(f"    [DRY-RUN] {len(batch)} rows (checksum {batch_checksum[:16]}...)")
+                    if batch and not dry_run_probed:
+                        probe_row = transform_row(store_name, batch[0], profile_id)
+                        probe_tr = conn.transaction()
+                        await probe_tr.start()
+                        try:
+                            await conn.execute(
+                                "SELECT set_config('app.current_profile_id', $1, true)",
+                                profile_id,
+                            )
+                            await conn.executemany(get_upsert_sql(store_name), [probe_row])
+                        finally:
+                            await probe_tr.rollback()
+                        dry_run_probed = True
+                        print("    [DRY-RUN] RLS write probe OK (rolled back)")
                     resume_from = str(batch[-1].get("id", ""))
                     continue
 
@@ -476,10 +491,12 @@ async def migrate_embeddings(
     cursor = conn_sqlite.execute("SELECT id FROM facts ORDER BY id ASC")
     fact_ids = [str(r["id"]) for r in cursor.fetchall()]
     conn_sqlite.close()
+    missing = 0
 
     for fact_source_id in fact_ids:
         embedding = load_embedding_for_fact(sage_dir, fact_source_id)
         if embedding is None:
+            missing += 1
             continue
         stats.rows_read += 1
         if dry_run:
@@ -519,7 +536,18 @@ async def migrate_embeddings(
                 )
         stats.rows_written += 1
 
-    print(f"  [semantic_embeddings] {stats.rows_read} found, {stats.rows_written} written")
+    if fact_ids and not dry_run:
+        ratio = missing / len(fact_ids)
+        if ratio > EMBEDDING_MISSING_MAX_RATIO:
+            raise SystemExit(
+                f"Too many missing embeddings: {missing}/{len(fact_ids)} "
+                f"({ratio:.1%} > {EMBEDDING_MISSING_MAX_RATIO:.0%})"
+            )
+
+    print(
+        f"  [semantic_embeddings] {stats.rows_read} found, {stats.rows_written} written"
+        f"{f', {missing} missing' if missing else ''}"
+    )
     return stats
 
 

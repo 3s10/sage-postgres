@@ -9,7 +9,7 @@ Features:
 - pgvector HNSW semantic search
 - Pydantic v2 validation with NaN/Inf guards
 - Structured logging and request tracing
-- Rate limiting via nginx (application tracks metrics)
+- In-memory per-profile rate limiting (nginx may add edge limits)
 
 Usage:
     uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
@@ -45,7 +45,8 @@ from fastapi.responses import JSONResponse
 from pgvector.asyncpg import register_vector
 from pydantic import BaseModel, Field, field_validator
 
-from pii_guard import PiiPolicy, apply_policy
+from pii_guard import PiiPolicy
+from sage_guard import DEFAULT_POLICY, guard_text
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
@@ -56,7 +57,7 @@ SAGE_WORKERS = int(os.getenv("SAGE_WORKERS", "1"))
 SAGE_RATE_LIMIT_RPM = int(os.getenv("SAGE_RATE_LIMIT_RPM", "1000"))
 SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
 SAGE_ENV = os.getenv("SAGE_ENV", "development")
-SAGE_PII_POLICY = PiiPolicy(os.getenv("SAGE_PII_POLICY", "reject").lower())
+SAGE_PII_POLICY = DEFAULT_POLICY
 
 EMBEDDING_DIM = 384
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -206,16 +207,18 @@ def guard_sensitive_text(text: str | None, *, field: str = "text") -> str | None
     if text is None or SAGE_PII_POLICY == PiiPolicy.OFF:
         return text
     try:
-        cleaned, kinds = apply_policy(text, SAGE_PII_POLICY)
+        return guard_text(text, field=field, policy=SAGE_PII_POLICY)
     except ValueError as exc:
         logger.warning("PII rejected on %s: %s", field, exc)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
-    if kinds and SAGE_PII_POLICY == PiiPolicy.REDACT:
-        logger.info("PII redacted on %s: %s", field, kinds)
-    return cleaned
+
+
+def _similarity_score(distance: float) -> float:
+    # pgvector cosine distance is in [0, 2] for normalized vectors
+    return max(0.0, 1.0 - distance)
 
 
 def _search_hit(row: asyncpg.Record) -> dict:
@@ -224,7 +227,7 @@ def _search_hit(row: asyncpg.Record) -> dict:
         "fact_id": str(row["id"]),
         "text": row["text"],
         "distance": dist,
-        "score": 1.0 - dist,
+        "score": _similarity_score(dist),
         "fact_type": row["fact_type"],
         "source": row["source"],
     }
@@ -269,7 +272,7 @@ async def authenticate(request: Request) -> str:
 
     Flow:
     1. Extract Bearer token from Authorization header
-    2. Split into prefix (first 8 chars) + secret (remaining)
+    2. Split into prefix (first 16 chars) + secret (remaining)
     3. Query verify_api_key(prefix) via SECURITY DEFINER
     4. App-layer Argon2id verification against stored hash
     5. Return profile_id on success
@@ -669,7 +672,7 @@ async def memory_context(request: Request, req: SearchRequest):
                 "fact_id": str(r["id"]),
                 "text": r["text"],
                 "distance": float(r["distance"]),
-                "score": 1.0 - float(r["distance"]),
+                "score": _similarity_score(float(r["distance"])),
                 "fact_type": r["fact_type"],
             }
             for r in fact_rows
@@ -694,6 +697,10 @@ async def memory_feedback(request: Request, req: FeedbackRequest):
     await check_rate_limit(profile_id)
 
     fact_uuid = parse_uuid(req.fact_id, field="fact_id") if req.fact_id else None
+    query = guard_sensitive_text(req.query, field="query")
+    expected = guard_sensitive_text(req.expected_result, field="expected_result")
+    actual = guard_sensitive_text(req.actual_result, field="actual_result")
+    notes = guard_sensitive_text(req.notes, field="notes")
 
     async with db_transaction(profile_id) as conn:
         await conn.execute(
@@ -703,7 +710,7 @@ async def memory_feedback(request: Request, req: FeedbackRequest):
             """,
             profile_id,
             fact_uuid,
-            req.query, req.expected_result, req.actual_result, req.rating, req.notes,
+            query, expected, actual, req.rating, notes,
         )
 
     return {"status": "feedback recorded"}
@@ -756,9 +763,8 @@ async def get_messages(
 
         rows = await conn.fetch(
             """
-            SELECT m.*, ma.id AS attachment_id, ma.content_type, ma.filename, ma.size_bytes
+            SELECT m.*
             FROM messages m
-            LEFT JOIN message_attachments ma ON m.id = ma.message_id
             WHERE m.conversation_id = $1
             ORDER BY m.sequence_number ASC
             LIMIT $2 OFFSET $3

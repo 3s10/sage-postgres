@@ -181,7 +181,7 @@ Create two profiles — see **`docs/DATA_GOVERNANCE.md`**:
 - **general-shared** — remote Ollama + cloud Hermes (no customer PII)
 - **local-restricted** (optional) — local inference VM only, firewall-restricted
 
-Install systemd unit:
+Install systemd unit (uses `.venv` and `PYTHONPATH=/opt/sage-mcp/src`):
 
 ```bash
 sudo cp config/sage-mcp.service /etc/systemd/system/
@@ -265,7 +265,7 @@ export SAGE_SCHEMA_DSN="postgresql://postgres@localhost/sage"
 export SAGE_BASE_URL="https://127.0.0.1:8743"
 export SAGE_API_KEY="<api-key>"
 
-.venv/bin/python tests/run_all_gates.py
+.venv/bin/python tests/run_all_gates.py --require-live
 ```
 
 All gates must **PASS** (not SKIP) before production cutover.

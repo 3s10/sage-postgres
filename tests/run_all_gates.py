@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Run all validation gates in order. Gates skip gracefully when deps are missing."""
+"""Run all validation gates in order."""
 from __future__ import annotations
 
+import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,18 +21,42 @@ GATES = [
     ("07", "gate_07_hnsw_perf.py", sys.executable),
     ("08", "gate_08_health_probe.py", sys.executable),
     ("09", "gate_09_tls_validate.sh", "bash"),
+    ("10", "gate_10_pii_reject.py", sys.executable),
+    ("11", "gate_11_attachment_route.py", sys.executable),
+    ("12", "gate_12_ingest_import.py", sys.executable),
 ]
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run SAGE validation gates")
+    parser.add_argument(
+        "--require-live",
+        action="store_true",
+        help="Treat skipped gates as failures (also via SAGE_GATES_REQUIRE_LIVE=1)",
+    )
+    args = parser.parse_args()
+    if args.require_live:
+        os.environ["SAGE_GATES_REQUIRE_LIVE"] = "1"
+
+    def require_live() -> bool:
+        return os.getenv("SAGE_GATES_REQUIRE_LIVE", "").strip().lower() in ("1", "true", "yes")
+
+    require = require_live()
     failed = []
+    skipped = []
+
     for num, script, runner in GATES:
         path = TESTS / script
         if not path.exists():
-            print(f"[Gate {num}] SKIP: missing {script}")
+            msg = f"missing {script}"
+            print(f"[Gate {num}] SKIP: {msg}")
+            if require:
+                failed.append(num)
+            else:
+                skipped.append(num)
             continue
         print(f"\n{'=' * 60}\nRunning Gate {num}: {script}\n{'=' * 60}")
-        result = subprocess.run([runner, str(path)], cwd=TESTS)
+        result = subprocess.run([runner, str(path)], cwd=TESTS, env=os.environ.copy())
         if result.returncode != 0:
             failed.append(num)
 
@@ -38,7 +64,10 @@ def main() -> int:
     if failed:
         print(f"FAILED gates: {', '.join(failed)}")
         return 1
-    print("ALL GATES PASSED (or skipped where environment unavailable)")
+    if require:
+        print("ALL GATES PASSED")
+    else:
+        print("ALL GATES PASSED (skipped gates allowed — use --require-live for production)")
     return 0
 
 

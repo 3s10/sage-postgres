@@ -1,9 +1,9 @@
 # PRD: SAGE Memory PostgreSQL + MCP HTTP Upgrade
-## Product Requirements Document — v1.3 (Council-Validated, Production-Ready)
+## Product Requirements Document — v1.3 (Superseded)
 
 **Author:** SAGE Architecture Team
 **Date:** 2026-06-27
-**Status:** FINAL — Council-Validated, Production-Ready
+**Status:** SUPERSEDED — see PRD v2.7, README, and ROADMAP for current status
 **Version:** 1.3
 
 ---

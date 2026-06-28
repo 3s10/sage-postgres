@@ -6,10 +6,10 @@ Requires=postgresql.service
 [Service]
 Type=simple
 User=sage
-WorkingDirectory=/opt/sage-mcp
-Environment=PYTHONPATH=/opt/sage-mcp
+WorkingDirectory=/opt/sage-mcp/src
+Environment=PYTHONPATH=/opt/sage-mcp/src
 EnvironmentFile=/opt/sage-mcp/.env
-ExecStart=/usr/bin/python3 -m uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
+ExecStart=/opt/sage-mcp/.venv/bin/uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5s

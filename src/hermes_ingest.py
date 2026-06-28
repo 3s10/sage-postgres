@@ -11,13 +11,15 @@ import json
 import sqlite3
 import sys
 import uuid
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
 import asyncpg
 from sentence_transformers import SentenceTransformer
+
+from sage_db import tenant_transaction
+from sage_guard import guard_text
 
 BATCH_SIZE = 500
 EMBEDDING_DIM = 384
@@ -32,22 +34,6 @@ def sqlite_dict(row: sqlite3.Row) -> dict:
 
 def row_get(row: sqlite3.Row, key: str, default=None):
     return sqlite_dict(row).get(key, default)
-
-
-@asynccontextmanager
-async def tenant_transaction(conn: asyncpg.Connection, profile_id: str):
-    tr = conn.transaction()
-    await tr.start()
-    try:
-        await conn.execute(
-            "SELECT set_config('app.current_profile_id', $1, true)",
-            profile_id,
-        )
-        yield conn
-        await tr.commit()
-    except Exception:
-        await tr.rollback()
-        raise
 
 
 class SectionParser:
@@ -181,12 +167,12 @@ async def ingest_messages(
                 "profile_id": profile_id,
                 "sequence_number": seq,
                 "role": msg["role"],
-                "content": msg["content"],
+                "content": guard_text(row_get(msg, "content"), field="content"),
                 "tool_call_id": row_get(msg, "tool_call_id"),
                 "tool_name": row_get(msg, "tool_name"),
                 "tool_calls": json.dumps(row_get(msg, "tool_calls", [])),
                 "token_count": row_get(msg, "token_count"),
-                "reasoning": row_get(msg, "reasoning"),
+                "reasoning": guard_text(row_get(msg, "reasoning"), field="reasoning"),
                 "metadata": json.dumps({
                     k: v for k, v in d.items()
                     if k not in ("id", "session_id", "role", "content", "tool_call_id",
@@ -255,16 +241,17 @@ async def ingest_memory_md(
     sections = list(SectionParser.parse(Path(file_path).read_text(encoding="utf-8")))
     batch = []
     for section in sections:
+        text = guard_text(section["content"], field="text")
         batch.append({
             "id": str(uuid.uuid4()),
             "profile_id": profile_id,
             "fact_type": fact_type,
-            "text": section["content"],
+            "text": text,
             "text_hash": section["hash"],
             "source": Path(file_path).name,
             "confidence": 1.0,
             "metadata": "{}",
-            "embedding": embedder.generate(section["content"]),
+            "embedding": embedder.generate(text),
         })
         if len(batch) >= BATCH_SIZE:
             async with tenant_transaction(conn, profile_id) as tconn:
@@ -297,11 +284,6 @@ async def _insert_facts_batch(conn: asyncpg.Connection, batch: list[dict], model
     )
 
     for r in batch:
-        fact_id = await conn.fetchval(
-            "SELECT id FROM facts WHERE profile_id = $1::uuid AND text_hash = $2",
-            r["profile_id"],
-            r["text_hash"],
-        )
         await conn.execute(
             """
             INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
@@ -311,7 +293,7 @@ async def _insert_facts_batch(conn: asyncpg.Connection, batch: list[dict], model
                 model_version = EXCLUDED.model_version,
                 updated_at = NOW()
             """,
-            fact_id,
+            r["id"],
             r["profile_id"],
             r["embedding"],
             model_version,
