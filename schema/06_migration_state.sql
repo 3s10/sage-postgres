@@ -10,8 +10,10 @@ CREATE TABLE migration_state (
     PRIMARY KEY (store, version)
 );
 
--- Admin only: revoke all from sage_app, grant SELECT for resume reads
+-- sage_app: read checkpoints only; sage_migrator: read/write during migration
 REVOKE ALL ON migration_state FROM sage_app;
+REVOKE ALL ON migration_state FROM PUBLIC;
 GRANT SELECT ON migration_state TO sage_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON migration_state TO sage_migrator;
 
 COMMENT ON TABLE migration_state IS 'Resumable migration checkpoint tracking. last_checkpoint is TEXT to accommodate UUID primary keys. Admin write-only.';

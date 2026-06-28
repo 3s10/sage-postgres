@@ -2,91 +2,62 @@
 
 ## Prerequisites
 
-1. PostgreSQL 16 + pgvector + pgAudit provisioned on R740
-2. Schema deployed via `schema/deploy_schema.sh`
-3. `sage_app` role created with password (NOBYPASSRLS, NO SELECT on profiles)
+1. PostgreSQL 16 + pgvector provisioned
+2. Schema deployed via `schema/deploy_schema.sh` (superuser or `sage_schema_owner`)
+3. Login roles granted: `sage_app`, `sage_migrator` (member of `sage_migrator` NOLOGIN role)
 4. SAGE v1.0 SQLite databases in `~/.hermes/sage/`
-5. `sage_migrate.py` copied to target host
+5. Optional: `.npy` embeddings in `~/.hermes/sage/embeddings/`
 
 ## Quick Start
 
 ```bash
-# Set environment
-export SAGE_DSN="postgresql://sage_app:***@r740/sage_memory"
+export SAGE_MIGRATE_DSN="postgresql://sage_migrator@localhost/sage"
+export SAGE_DIR="$HOME/.hermes/sage"
 
-# Step 1: Dry run (always do this first)
-python3 sage_migrate.py --dry-run --sage-dir ~/.hermes/sage --profile default
+# Dry run (reads SQLite, no PostgreSQL writes)
+python3 src/sage_migrate.py --dry-run --sage-dir "$SAGE_DIR" --profile <profile-uuid>
 
-# Step 2: Execute migration
-python3 sage_migrate.py --sage-dir ~/.hermes/sage --profile default
-```
-
-## Phase 7 Cutover (5-Minute Read-Only Window)
-
-```bash
-# 1. Set SAGE SQLite read-only
-chmod 444 ~/.hermes/sage/*.db
-
-# 2. Run migration (single-pass, no resume capability)
-python3 sage_migrate.py --sage-dir ~/.hermes/sage --profile default
-
-# 3. Verify checksums match in output report
-#    Look for: "CHECKSUM: ALL MATCH"
-
-# 4. Update Hermes config to point to PostgreSQL
-#    (Modify SAGE backend configuration in Hermes settings)
-
-# 5. Re-enable writes
-#    ALTER DATABASE sage_memory SET default_transaction_read_only = 'off';
+# Live migration
+python3 src/sage_migrate.py --sage-dir "$SAGE_DIR" --profile <profile-uuid>
 ```
 
 ## Command-Line Options
 
 | Option | Default | Description |
 |:---|:---|:---|
-| `--sage-dir` | `~/.hermes/sage` | Directory containing SQLite databases and `.npy` embeddings |
-| `--dsn` | `postgresql://sage_app:***@localhost/sage_memory` | PostgreSQL connection string |
-| `--profile` | `default` | Profile ID to migrate (creates if missing) |
-| `--dry-run` | `False` | Count rows and checksums; do not write to PostgreSQL |
+| `--sage-dir` | `~/.hermes/sage` | Directory with SQLite stores + optional `embeddings/` |
+| `--dsn` | `$SAGE_MIGRATE_DSN` or `postgresql://sage_migrator@localhost/sage` | Migrator connection |
+| `--profile` | *(required)* | Target profile UUID or name |
+| `--create-profile` | off | Create profile by name (requires `SAGE_SCHEMA_DSN`) |
+| `--dry-run` | off | Count batches + checksums; no PostgreSQL writes |
 
 ## What Gets Migrated
 
-| Store | SQLite Tables | Embeddings |
+| Store | SQLite source | PostgreSQL target |
 |:---|:---|:---|
-| Graph | `nodes`, `edges` | — |
-| Semantic | `facts` | `.npy` files in `embeddings/` directory |
-| Episodic | `conversations`, `messages` | — |
-| Feedback | `feedback` | — |
+| Graph nodes/edges | `graph_store.db` | `nodes`, `edges` |
+| Semantic facts | `semantic_store.db` | `facts` |
+| Embeddings | `embeddings/*.npy` or `embeddings/index.json` | `fact_embeddings_384` |
+| Episodic | `episodic_store.db` | `conversations`, `messages` |
+| Feedback | `feedback.db` | `feedback` |
 
 ## Verification
 
-The migration script computes SHA-256 checksums for every row:
-- **SQLite checksums:** Read from source database
-- **PostgreSQL checksums:** Read back after insertion
-- **Result:** `CHECKSUM: ALL MATCH` or `MISMATCH DETECTED`
+On live runs the script prints per-store row counts and embedding counts.
+Success ends with:
 
-If checksums mismatch, the script returns exit code 1 and lists affected tables.
+```
+MIGRATION SUCCESSFUL — CHECKSUM: ALL MATCH
+```
 
-## Limitations
+Exit code `1` on count mismatch.
 
-- **Single-pass:** No resume capability. If interrupted, start over.
-- **No rollback:** Once committed to PostgreSQL, rollback requires PITR restore.
-- **Estimated downtime:** 5 minutes for typical datasets (<100k facts).
-- **Embeddings:** Only `.npy` files in `embeddings/` directory are imported. Inline embeddings in SQLite are not supported.
+## Resumable Checkpoints
 
-## Troubleshooting
+Progress is stored in `migration_state` (writable by `sage_migrator` only).
+Re-run the same command to resume from `last_checkpoint`.
 
-### "No SQLite files found"
-Check `~/.hermes/sage/` exists and contains `.db`, `.sqlite`, or `.sqlite3` files.
+## Rollback
 
-### "Could not connect to PostgreSQL"
-Verify `SAGE_DSN` and that `sage_app` role has `CONNECT` privilege on `sage_memory`.
-
-### "Checksum mismatch"
-Usually indicates encoding differences (SQLite `TEXT` vs PostgreSQL `text`). Check specific table errors in output.
-
-## Safety
-
-- Always run `--dry-run` first
-- Backup SQLite files before migration (`cp -r ~/.hermes/sage ~/.hermes/sage.backup`)
-- Test on a non-production profile first (`--profile test`)
+PostgreSQL data is not auto-deleted. Roll back Hermes to SQLite and fix forward,
+or restore PostgreSQL from PITR backup.

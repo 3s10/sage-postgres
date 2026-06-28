@@ -1,11 +1,13 @@
 #!/bin/bash
 # deploy_schema.sh — Ordered PostgreSQL schema deployment
-# Usage: bash deploy_schema.sh <DSN>
-# Example: bash deploy_schema.sh "postgresql://sage_app:pass@localhost/sage"
+# Usage: bash deploy_schema.sh [DSN]
+# Example: bash deploy_schema.sh "postgresql://postgres@localhost/sage"
+#
+# Requires a superuser or sage_schema_owner login. Do NOT use sage_app for DDL.
 
 set -euo pipefail
 
-DSN="${1:-postgresql://sage_app@localhost/sage}"
+DSN="${1:-postgresql://postgres@localhost/sage}"
 SCHEMA_DIR="$(dirname "$0")"
 
 FILES=(
@@ -17,7 +19,6 @@ FILES=(
     05_feedback.sql
     06_migration_state.sql
     07_roles.sql
-    02_pgaudit.sql    # Must run AFTER PostgreSQL restart with pgaudit in shared_preload_libraries
 )
 
 echo "=== SAGE Schema Deployment ==="
@@ -36,5 +37,10 @@ for file in "${FILES[@]}"; do
     echo ""
 done
 
+echo "[VERIFY] Running verify_schema.sql"
+psql "$DSN" -f "$SCHEMA_DIR/verify_schema.sql" -v ON_ERROR_STOP=1
+
+echo ""
 echo "=== Schema Deployment Complete ==="
-echo "Run verification: psql \$DSN -f verify_schema.sql"
+echo "pgAudit: after shared_preload_libraries='pgaudit' + restart, run:"
+echo "  psql \"\$DSN\" -f $SCHEMA_DIR/02_pgaudit.sql"

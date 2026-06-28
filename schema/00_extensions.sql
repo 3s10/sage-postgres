@@ -4,8 +4,10 @@
 -- Roles MUST exist before any GRANT/REVOKE in subsequent files
 CREATE ROLE sage_app NOLOGIN;
 CREATE ROLE sage_schema_owner NOLOGIN;
+CREATE ROLE sage_migrator NOLOGIN;
 GRANT USAGE ON SCHEMA public TO sage_app;
 GRANT USAGE ON SCHEMA public TO sage_schema_owner;
+GRANT USAGE ON SCHEMA public TO sage_migrator;
 
 -- Extensions
 CREATE EXTENSION IF NOT EXISTS pgvector;

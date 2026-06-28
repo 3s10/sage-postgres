@@ -87,22 +87,18 @@ sage-postgres/
 │   ├── sage_nginx.conf         # TLS reverse proxy
 │   └── sage-mcp.service        # systemd unit
 │
-├── tests/                       # Validation gate scripts
+├── tests/                       # Validation gate scripts (gate_00–gate_09 + run_all_gates.py)
+│   ├── gate_00_ddl_deploy.sh
 │   ├── gate_01_schema_verify.py
 │   ├── gate_02_rls_isolation.py
 │   ├── gate_03_api_key.py
-│   ├── gate_04_pitr_restore.sh
-│   ├── gate_05_connection_stress.py
-│   ├── gate_06_pgaudit_e2e.sh
-│   ├── gate_07_migration_dryrun.sh
-│   ├── gate_08_hnsw_perf.py
-│   ├── gate_09_health_probe.py
-│   ├── gate_10_tls_validate.sh
-│   ├── gate_11_hermes_ingest.py
-│   ├── gate_12_rls_bypass.py
-│   ├── gate_13_rollback.py
-│   ├── gate_14_message_order.py
-│   └── gate_15_promotion.py
+│   ├── gate_04_connection_stress.py
+│   ├── gate_05_pgaudit_e2e.sh
+│   ├── gate_06_migration_dryrun.sh
+│   ├── gate_07_hnsw_perf.py
+│   ├── gate_08_health_probe.py
+│   ├── gate_09_tls_validate.sh
+│   └── run_all_gates.py
 │
 └── docs/                        # Documentation
     ├── PRD-v2.2.md             # Full product requirements
@@ -226,7 +222,7 @@ Authorization: Bearer <api_key>
 | POST | /api/v1/conversations | Create conversation |
 | GET | /api/v1/conversations/{id}/messages | Paginated messages |
 | POST | /api/v1/conversations/{id}/messages | Append message |
-| POST | /api/v1/conversations/{id}/attachments | Upload attachment |
+| POST | /api/v1/conversations/{id}/messages/{message_id}/attachments | Upload attachment |
 
 ### Example: Search
 
@@ -247,7 +243,8 @@ curl -X POST http://localhost:8743/api/v1/memory/search \
 {
   "fact_id": "550e8400-e29b-41d4-a716-446655440000",
   "text": "User prefers dark mode UI",
-  "similarity": 0.9234,
+  "distance": 0.0766,
+  "score": 0.9234,
   "fact_type": "agent_memory",
   "source": "MEMORY.md"
 }
@@ -323,6 +320,9 @@ This pattern appears in: `edges → nodes`, `messages → conversations`, `messa
 | Index | Table | Type | Purpose |
 |:---|:---|:---|:---|
 | idx_fact_embeddings_384_hnsw | fact_embeddings_384 | HNSW | NN search |
+| idx_fact_embeddings_profile | fact_embeddings_384 | btree | Tenant-scoped embedding scans |
+| idx_profiles_api_key_prefix | profiles | btree | API key prefix lookup |
+
 ## Security Model
 
 ### Tenant Isolation (RLS)
@@ -355,11 +355,11 @@ This ensures that an edge can only connect nodes that belong to the same tenant.
 ### API Key Verification Flow
 
 ```
-1. Client sends X-API-Key: <prefix>.<secret>
-2. Server extracts prefix (first 8 chars) and queries verify_api_key(prefix)
+1. Client sends Authorization: Bearer <api_key>
+2. Server extracts prefix (first 16 chars) and queries verify_api_key(prefix)
 3. verify_api_key returns (profile_id, api_key_hash) — SECURITY DEFINER
 4. Server verifies Argon2id hash LOCALLY in Python (NOT in SQL)
-5. If valid: SET LOCAL app.current_profile_id = profile_id
+5. If valid: set_config('app.current_profile_id', profile_id, true) inside transaction
 6. If invalid: HTTP 401
 ```
 
@@ -382,10 +382,10 @@ This ensures that an edge can only connect nodes that belong to the same tenant.
 
 ```
 Client → Bearer token
-  → Extract prefix (8 chars) + secret (48 chars)
+  → Extract prefix (16 chars) + secret
   → Query verify_api_key(prefix) → profile_id, hash
   → Argon2id.verify(hash, token)
-  → SET LOCAL app.current_profile_id = profile_id
+  → set_config('app.current_profile_id', profile_id, true)
   → All queries filtered by RLS
 ```
 
@@ -396,11 +396,8 @@ Client → Bearer token
 ### SQLite → PostgreSQL
 
 ```bash
-# Dry run first
-python src/sage_migrate.py --dry-run --profile default
-
-# Live migration
-python src/sage_migrate.py --profile default
+python3 src/sage_migrate.py --dry-run --sage-dir ~/.hermes/sage --profile <uuid>
+python3 src/sage_migrate.py --sage-dir ~/.hermes/sage --profile <uuid>
 ```
 
 ### Hermes Memory Ingestion
@@ -439,29 +436,24 @@ If ANY gate fails post-promotion:
 
 ## Validation Gates
 
-All 15 gates must pass before production deployment.
+Ten gates (`gate_00`–`gate_09`) plus orchestrator. Gates skip when PostgreSQL/server is unavailable.
 
 | # | Gate | What It Tests |
 |:---|:---|:---|
-| 1 | Schema Verification | All tables, indexes, extensions exist |
-| 2 | RLS Isolation | Tenant A cannot read Tenant B data |
-| 3 | API Key Flow | Argon2id authentication works end-to-end |
-| 4 | PITR Restore | Point-in-time recovery with pgBackRest |
-| 5 | Connection Stress | 50 concurrent connections without errors |
-| 6 | pgAudit E2E | Audit events reach external SIEM |
-| 7 | Migration Dry-Run | Row counts + checksums match before migration |
-| 8 | HNSW Performance | 100k facts, top-5 search <50ms |
-| 9 | Health Probe | /health responds <100ms |
-| 10 | TLS Validation | Hostname + cert expiry >30 days |
-| 11 | Hermes Ingestion | Sessions, messages, memories imported |
-| 12 | RLS Bypass Detection | Cross-tenant reads blocked |
-| 13 | Rollback Idempotency | Re-running migration does not duplicate |
-| 14 | Message Order Fidelity | SAGE order matches Hermes source order |
-| 15 | Promotion Health | Live traffic healthy post-switch |
+| 0 | DDL Deploy | Ordered schema deploy + verify_schema.sql |
+| 1 | Schema Verification | Tables, indexes, FORCE RLS |
+| 2 | RLS Isolation | Tenant A cannot read Tenant B |
+| 3 | API Key Flow | Bearer auth on protected endpoints |
+| 4 | Connection Stress | Concurrent connections |
+| 5 | pgAudit E2E | Audit pipeline (manual SIEM) |
+| 6 | Migration Dry-Run | sage_migrate.py --dry-run |
+| 7 | HNSW Performance | Vector query smoke test |
+| 8 | Health Probe | /health and /ready |
+| 9 | TLS Validation | Certificate sanity |
 
 Run all gates:
 ```bash
-python tests/run_all_gates.py
+python3 tests/run_all_gates.py
 ```
 
 ---

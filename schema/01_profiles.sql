@@ -4,7 +4,7 @@
 CREATE TABLE profiles (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name TEXT NOT NULL,
-    api_key_prefix TEXT NOT NULL,        -- first 8 chars of key for fast lookup
+    api_key_prefix TEXT NOT NULL,        -- first 16 chars of key for fast lookup
     api_key_hash TEXT NOT NULL,          -- Argon2id hash
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

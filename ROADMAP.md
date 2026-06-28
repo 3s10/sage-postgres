@@ -9,8 +9,9 @@
 
 SAGE v2.0 is a PostgreSQL-backed memory system for AI agents. It replaces v1.0's SQLite + NumPy brute-force vector search with PostgreSQL 16 + pgvector HNSW indexes + Row-Level Security (RLS). This document contains everything needed to finish, deploy, and operate the system without asking questions.
 
-**What works now:** Schema, server code, migration script, ingestion script, documentation — all council-approved.
-**What doesn't work yet:** No integration tests against live PostgreSQL (no running instance).
+**What works now:** Schema DDL, FastAPI server, migration/ingest scripts (Phase 0–5 fixes applied), validation gate suite.
+**What still requires your environment:** Live PostgreSQL 16 + pgvector, login roles mapped to `sage_app` / `sage_migrator`, TLS certs, pgAudit cluster config.
+**Status:** NOT PRODUCTION READY until gates pass against your deployment target.
 
 ---
 

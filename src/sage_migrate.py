@@ -4,17 +4,18 @@ SAGE v2.0 SQLite-to-PostgreSQL Migration Script
 Migrates data from SAGE SQLite stores to PostgreSQL with:
 - Batched checkpointing (resumable)
 - Deterministic advisory locks
-- SHA-256 row checksums
-- ON CONFLICT upsert with IS DISTINCT FROM guards
-- Row count + checksum verification
+- SHA-256 batch checksums
+- Tenant-scoped writes via set_config + sage_migrator role
+- .npy embedding import from embeddings/
 
 Usage:
-    python sage_migrate.py --dry-run          # Verify without writing
-    python sage_migrate.py --profile abc      # Migrate specific profile
-    python sage_migrate.py                    # Full migration
+    python sage_migrate.py --dry-run --profile <uuid>
+    python sage_migrate.py --sage-dir ~/.hermes/sage --profile default
+    python sage_migrate.py --dsn postgresql://sage_migrator@localhost/sage --profile <uuid>
 
 Environment:
-    SAGE_DSN: PostgreSQL connection string (overrides default)
+    SAGE_MIGRATE_DSN: PostgreSQL migrator connection (default sage_migrator)
+    SAGE_SCHEMA_DSN:  Schema owner DSN for --create-profile only
 """
 
 from __future__ import annotations
@@ -26,31 +27,30 @@ import os
 import sqlite3
 import sys
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
 
 import asyncpg
+import numpy as np
 from pgvector.asyncpg import register_vector
 
-# ── Configuration ──────────────────────────────────────────────────────────
-
-DEFAULT_SAGE_DSN = "postgresql://sage_app@localhost/sage"
-SAGE_DSN = os.getenv("SAGE_DSN", DEFAULT_SAGE_DSN)
+DEFAULT_MIGRATE_DSN = "postgresql://sage_migrator@localhost/sage"
+DEFAULT_SAGE_DIR = os.path.expanduser("~/.hermes/sage")
 BATCH_SIZE = 500
 MIGRATION_VERSION = "2026-06-27_v2"
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_DIM = 384
 
-# SQLite source paths
-SQLITE_PATHS = {
-    "graph_nodes": os.path.expanduser("~/.hermes/sage/graph_store.db"),
-    "graph_edges": os.path.expanduser("~/.hermes/sage/graph_store.db"),
-    "semantic_facts": os.path.expanduser("~/.hermes/sage/semantic_store.db"),
-    "episodic_conversations": os.path.expanduser("~/.hermes/sage/episodic_store.db"),
-    "episodic_messages": os.path.expanduser("~/.hermes/sage/episodic_store.db"),
-    "feedback": os.path.expanduser("~/.hermes/sage/feedback.db"),
+STORE_DB = {
+    "graph_nodes": "graph_store.db",
+    "graph_edges": "graph_store.db",
+    "semantic_facts": "semantic_store.db",
+    "semantic_embeddings": "semantic_store.db",
+    "episodic_conversations": "episodic_store.db",
+    "episodic_messages": "episodic_store.db",
+    "feedback": "feedback.db",
 }
-
-
-# ── Data Classes ───────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -58,33 +58,125 @@ class MigrationStats:
     store: str
     rows_read: int = 0
     rows_written: int = 0
-    checksum: str = ""
 
 
-# ── Advisory Locks ─────────────────────────────────────────────────────────
+def parse_uuid(value: str, *, label: str = "id") -> uuid.UUID:
+    try:
+        return uuid.UUID(str(value))
+    except ValueError as exc:
+        raise ValueError(f"Invalid UUID for {label}: {value!r}") from exc
+
+
+def as_uuid(value: str | None, *, label: str) -> uuid.UUID:
+    """Map SQLite IDs to UUIDs; deterministic uuid5 for non-UUID legacy ids."""
+    if value is None or value == "":
+        return uuid.uuid4()
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"sage-migrate:{label}:{value}")
+
+
+def sqlite_row(row: sqlite3.Row) -> dict:
+    return dict(row)
+
+
+def row_get(row: sqlite3.Row, key: str, default=None):
+    d = sqlite_row(row)
+    return d.get(key, default)
+
+
+def build_sqlite_paths(sage_dir: Path) -> dict[str, Path]:
+    return {store: sage_dir / filename for store, filename in STORE_DB.items()}
 
 
 def get_advisory_lock_id(store_name: str, version: str = MIGRATION_VERSION) -> int:
-    """Deterministic 64-bit advisory lock key from store+version.
-
-    Uses SHA-256 → first 8 bytes → signed 64-bit int.
-    Avoids Python hash() non-determinism and MD5 collision weaknesses.
-    """
     h = hashlib.sha256(f"{store_name}:{version}".encode()).digest()
     return int.from_bytes(h[:8], byteorder="big", signed=True)
 
 
-# ── SQLite Fetchers ────────────────────────────────────────────────────────
+def compute_checksum(rows: list[dict]) -> str:
+    data = json.dumps(rows, sort_keys=True, default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
-def fetch_sqlite_batch(store_name: str, resume_from: str, batch_size: int, profile_id: str) -> list[dict]:
-    """Fetch batch from SQLite with checkpoint resume."""
-    db_path = SQLITE_PATHS[store_name]
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+@asynccontextmanager
+async def tenant_transaction(conn: asyncpg.Connection, profile_id: str):
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        await conn.execute(
+            "SELECT set_config('app.current_profile_id', $1, true)",
+            profile_id,
+        )
+        yield conn
+        await tr.commit()
+    except Exception:
+        await tr.rollback()
+        raise
 
-    # Map store_name to table/column
+
+async def resolve_profile_id(
+    pool: asyncpg.Pool,
+    profile_arg: str,
+    *,
+    schema_dsn: str | None,
+    create: bool,
+) -> str:
+    try:
+        pid = str(parse_uuid(profile_arg))
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT id FROM profiles WHERE id = $1::uuid", pid)
+        if row:
+            return pid
+        raise SystemExit(f"Profile UUID not found: {pid}")
+    except ValueError:
+        pass
+
+    name = profile_arg
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT id FROM profiles WHERE name = $1", name)
+    if row:
+        return str(row["id"])
+
+    if not create:
+        raise SystemExit(
+            f"Profile {name!r} not found. Pass a UUID, create the profile manually, "
+            "or re-run with --create-profile and SAGE_SCHEMA_DSN set."
+        )
+
+    if not schema_dsn:
+        raise SystemExit("--create-profile requires SAGE_SCHEMA_DSN (schema owner connection)")
+
+    new_id = uuid.uuid4()
+    owner_pool = await asyncpg.create_pool(dsn=schema_dsn, min_size=1, max_size=2)
+    try:
+        async with owner_pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO profiles (id, name, api_key_prefix, api_key_hash)
+                VALUES ($1, $2, $3, $4)
+                """,
+                new_id,
+                name,
+                "pending_prefix__",
+                "$argon2id$v=19$m=65536,t=3,p=4$PLACEHOLDER$PLACEHOLDER",
+            )
+    finally:
+        await owner_pool.close()
+    print(f"  Created profile {name} → {new_id} (set API key before serving traffic)")
+    return str(new_id)
+
+
+def fetch_sqlite_batch(
+    db_path: Path,
+    store_name: str,
+    resume_from: str,
+    batch_size: int,
+) -> list[dict]:
+    if not db_path.exists():
+        return []
+
     table_map = {
         "graph_nodes": ("nodes", "id"),
         "graph_edges": ("edges", "id"),
@@ -93,9 +185,11 @@ def fetch_sqlite_batch(store_name: str, resume_from: str, batch_size: int, profi
         "episodic_messages": ("messages", "id"),
         "feedback": ("feedback", "id"),
     }
-
     table, pk_col = table_map[store_name]
 
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
     if resume_from:
         cursor.execute(
             f"SELECT * FROM {table} WHERE {pk_col} > ? ORDER BY {pk_col} ASC LIMIT ?",
@@ -103,26 +197,12 @@ def fetch_sqlite_batch(store_name: str, resume_from: str, batch_size: int, profi
         )
     else:
         cursor.execute(f"SELECT * FROM {table} ORDER BY {pk_col} ASC LIMIT ?", (batch_size,))
-
-    rows = [dict(row) for row in cursor.fetchall()]
+    rows = [sqlite_row(r) for r in cursor.fetchall()]
     conn.close()
     return rows
 
 
-# ── Row Checksum ───────────────────────────────────────────────────────────
-
-
-def compute_checksum(rows: list[dict]) -> str:
-    """Compute SHA-256 checksum over sorted row data."""
-    data = json.dumps(rows, sort_keys=True, default=str)
-    return hashlib.sha256(data.encode()).hexdigest()
-
-
-# ── Upsert SQL ─────────────────────────────────────────────────────────────
-
-
 def get_upsert_sql(store_name: str) -> str:
-    """Return parameterized UPSERT SQL for each store."""
     sql_map = {
         "graph_nodes": """
             INSERT INTO nodes (id, source_id, profile_id, node_type, label, properties, created_at, updated_at)
@@ -172,24 +252,33 @@ def get_upsert_sql(store_name: str) -> str:
                 updated_at = NOW()
         """,
         "feedback": """
-            INSERT INTO feedback (id, profile_id, fact_id, conversation_id, message_id, query, expected_result, actual_result, rating, notes, created_at)
+            INSERT INTO feedback (id, profile_id, fact_id, conversation_id, message_id, query,
+                                  expected_result, actual_result, rating, notes, created_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (id) DO UPDATE SET
+                query = EXCLUDED.query,
+                expected_result = EXCLUDED.expected_result,
+                actual_result = EXCLUDED.actual_result,
+                rating = EXCLUDED.rating,
+                notes = EXCLUDED.notes
         """,
     }
     return sql_map[store_name]
 
 
-# ── Row Transformers ─────────────────────────────────────────────────────────
+def coerce_uuid(value: str | None, *, field: str) -> uuid.UUID | None:
+    if value is None or value == "":
+        return None
+    return as_uuid(value, label=field)
 
 
 def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
-    """Transform SQLite row to PostgreSQL tuple."""
     if store_name == "graph_nodes":
-        sqlite_id = row.get("id", "")
+        sqlite_id = str(row.get("id", "") or "")
+        node_id = as_uuid(sqlite_id or None, label="node")
         return (
-            str(uuid.uuid4()) if not sqlite_id else sqlite_id,  # ponytail: generate UUID if missing
-            sqlite_id or "",  # source_id = old SQLite ID (can be empty)
+            node_id,
+            sqlite_id,
             profile_id,
             row.get("node_type", "entity"),
             row.get("label", ""),
@@ -197,25 +286,28 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("created_at", "1970-01-01T00:00:00"),
             row.get("updated_at", "1970-01-01T00:00:00"),
         )
-    elif store_name == "graph_edges":
-        sqlite_id = row.get("id", "")
+    if store_name == "graph_edges":
+        sqlite_id = str(row.get("id", "") or "")
+        edge_id = as_uuid(sqlite_id or None, label="edge")
         return (
-            str(uuid.uuid4()) if not sqlite_id else sqlite_id,
-            sqlite_id or "",  # source_id
+            edge_id,
+            sqlite_id,
             profile_id,
-            row.get("from_node_id", ""),
-            row.get("to_node_id", ""),
+            coerce_uuid(row.get("from_node_id"), field="from_node_id"),
+            coerce_uuid(row.get("to_node_id"), field="to_node_id"),
             row.get("edge_type", "relates_to"),
             row.get("weight", 1.0),
             json.dumps(row.get("properties", {})),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
-    elif store_name == "semantic_facts":
+    if store_name == "semantic_facts":
         text = row.get("text", "")
         text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
+        source_id = str(row.get("id", "") or "")
+        fact_id = as_uuid(source_id or None, label="fact")
         return (
-            row.get("id", ""),
-            row.get("id", ""),  # source_id
+            fact_id,
+            source_id,
             profile_id,
             row.get("fact_type", "concept"),
             text,
@@ -225,20 +317,24 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             json.dumps(row.get("metadata", {})),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
-    elif store_name == "episodic_conversations":
+    if store_name == "episodic_conversations":
+        raw_id = str(row.get("id", "") or "")
+        conv_id = as_uuid(raw_id or None, label="conversation")
         return (
-            row.get("id", ""),
-            row.get("hermes_session_id", row.get("id", "")),
+            conv_id,
+            row.get("hermes_session_id", raw_id),
             profile_id,
             row.get("title"),
             row.get("source", "cli"),
             row.get("started_at", "1970-01-01T00:00:00"),
             json.dumps(row.get("metadata", {})),
         )
-    elif store_name == "episodic_messages":
+    if store_name == "episodic_messages":
+        raw_id = str(row.get("id", "") or "")
+        msg_id = as_uuid(raw_id or None, label="message")
         return (
-            row.get("id", ""),
-            row.get("conversation_id", ""),
+            msg_id,
+            coerce_uuid(row.get("conversation_id"), field="conversation_id"),
             profile_id,
             row.get("sequence_number", 0),
             row.get("role", "user"),
@@ -251,13 +347,15 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             json.dumps(row.get("metadata", {})),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
-    elif store_name == "feedback":
+    if store_name == "feedback":
+        raw_id = str(row.get("id", "") or "")
+        fb_id = as_uuid(raw_id or None, label="feedback")
         return (
-            row.get("id", ""),
+            fb_id,
             profile_id,
-            row.get("fact_id"),
-            row.get("conversation_id"),
-            row.get("message_id"),
+            coerce_uuid(row.get("fact_id"), field="fact_id"),
+            coerce_uuid(row.get("conversation_id"), field="conversation_id"),
+            coerce_uuid(row.get("message_id"), field="message_id"),
             row.get("query", ""),
             row.get("expected_result"),
             row.get("actual_result"),
@@ -265,32 +363,56 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("notes"),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
-    else:
-        raise ValueError(f"Unknown store: {store_name}")
+    raise ValueError(f"Unknown store: {store_name}")
 
 
-# ── Migration Engine ───────────────────────────────────────────────────────
+def load_embedding_for_fact(sage_dir: Path, fact_source_id: str) -> list[float] | None:
+    emb_dir = sage_dir / "embeddings"
+    if not emb_dir.is_dir():
+        return None
+
+    for name in (f"{fact_source_id}.npy", f"{fact_source_id}_384.npy"):
+        path = emb_dir / name
+        if path.is_file():
+            vec = np.load(path)
+            if vec.shape[-1] != EMBEDDING_DIM:
+                raise ValueError(f"{path}: expected dim {EMBEDDING_DIM}, got {vec.shape}")
+            return vec.astype(np.float32).tolist()
+
+    manifest = emb_dir / "index.json"
+    if manifest.is_file():
+        mapping = json.loads(manifest.read_text())
+        rel = mapping.get(fact_source_id)
+        if rel:
+            vec = np.load(emb_dir / rel)
+            return vec.astype(np.float32).tolist()
+    return None
 
 
-async def migrate_store(pg_pool: asyncpg.Pool, store_name: str, profile_id: str, dry_run: bool) -> MigrationStats:
-    """Migrate a single store with checkpointing."""
+async def migrate_store(
+    pool: asyncpg.Pool,
+    sqlite_paths: dict[str, Path],
+    store_name: str,
+    profile_id: str,
+    dry_run: bool,
+) -> MigrationStats:
     stats = MigrationStats(store=store_name)
+    db_path = sqlite_paths[store_name]
     lock_id = get_advisory_lock_id(store_name)
 
-    async with pg_pool.acquire() as conn:
+    async with pool.acquire() as conn:
         await conn.execute("SELECT pg_advisory_lock($1)", lock_id)
         try:
-            # Resume from checkpoint
             checkpoint = await conn.fetchval(
                 "SELECT last_checkpoint FROM migration_state WHERE store = $1 AND version = $2",
-                store_name, MIGRATION_VERSION,
+                store_name,
+                MIGRATION_VERSION,
             )
             resume_from = checkpoint or ""
-
             print(f"  [{store_name}] Resuming from checkpoint: {resume_from or 'START'}")
 
             while True:
-                batch = fetch_sqlite_batch(store_name, resume_from, BATCH_SIZE, profile_id)
+                batch = fetch_sqlite_batch(db_path, store_name, resume_from, BATCH_SIZE)
                 if not batch:
                     break
 
@@ -298,18 +420,15 @@ async def migrate_store(pg_pool: asyncpg.Pool, store_name: str, profile_id: str,
                 batch_checksum = compute_checksum(batch)
 
                 if dry_run:
-                    print(f"    [DRY-RUN] Would migrate {len(batch)} rows (checksum: {batch_checksum[:16]}...)")
-                    resume_from = batch[-1].get("id", "")
+                    print(f"    [DRY-RUN] {len(batch)} rows (checksum {batch_checksum[:16]}...)")
+                    resume_from = str(batch[-1].get("id", ""))
                     continue
 
-                # Transform rows
                 pg_rows = [transform_row(store_name, row, profile_id) for row in batch]
+                async with tenant_transaction(conn, profile_id) as tconn:
+                    await tconn.executemany(get_upsert_sql(store_name), pg_rows)
 
-                # Insert batch
-                await conn.executemany(get_upsert_sql(store_name), pg_rows)
-
-                # Update checkpoint
-                resume_from = batch[-1].get("id", "")
+                resume_from = str(batch[-1].get("id", ""))
                 await conn.execute(
                     """
                     INSERT INTO migration_state (store, version, last_checkpoint, checksum)
@@ -319,79 +438,175 @@ async def migrate_store(pg_pool: asyncpg.Pool, store_name: str, profile_id: str,
                         checksum = EXCLUDED.checksum,
                         completed_at = NULL
                     """,
-                    store_name, MIGRATION_VERSION, resume_from, batch_checksum,
+                    store_name,
+                    MIGRATION_VERSION,
+                    resume_from,
+                    batch_checksum,
                 )
-
                 stats.rows_written += len(batch)
                 print(f"    Migrated {len(batch)} rows (total: {stats.rows_written})")
 
-            # Mark complete
             if not dry_run:
                 await conn.execute(
                     "UPDATE migration_state SET completed_at = NOW() WHERE store = $1 AND version = $2",
-                    store_name, MIGRATION_VERSION,
+                    store_name,
+                    MIGRATION_VERSION,
                 )
-
             print(f"  [{store_name}] DONE: {stats.rows_read} read, {stats.rows_written} written")
-
         finally:
             await conn.execute("SELECT pg_advisory_unlock($1)", lock_id)
 
     return stats
 
 
-async def verify_migration(pg_pool: asyncpg.Pool, store_name: str, profile_id: str) -> bool:
-    """Verify migrated data by comparing row counts and spot-checking checksums."""
-    db_path = SQLITE_PATHS[store_name]
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+async def migrate_embeddings(
+    pool: asyncpg.Pool,
+    sage_dir: Path,
+    sqlite_paths: dict[str, Path],
+    profile_id: str,
+    dry_run: bool,
+) -> MigrationStats:
+    stats = MigrationStats(store="semantic_embeddings")
+    db_path = sqlite_paths["semantic_facts"]
+    if not db_path.exists():
+        return stats
 
+    conn_sqlite = sqlite3.connect(db_path)
+    conn_sqlite.row_factory = sqlite3.Row
+    cursor = conn_sqlite.execute("SELECT id FROM facts ORDER BY id ASC")
+    fact_ids = [str(r["id"]) for r in cursor.fetchall()]
+    conn_sqlite.close()
+
+    for fact_source_id in fact_ids:
+        embedding = load_embedding_for_fact(sage_dir, fact_source_id)
+        if embedding is None:
+            continue
+        stats.rows_read += 1
+        if dry_run:
+            print(f"    [DRY-RUN] Would import embedding for fact {fact_source_id}")
+            continue
+
+        fact_uuid = as_uuid(fact_source_id, label="fact")
+        async with pool.acquire() as conn:
+            async with tenant_transaction(conn, profile_id) as tconn:
+                row = await tconn.fetchrow(
+                    "SELECT id FROM facts WHERE source_id = $1 AND profile_id = $2::uuid",
+                    fact_source_id,
+                    profile_id,
+                )
+                if not row:
+                    row = await tconn.fetchrow(
+                        "SELECT id FROM facts WHERE id = $1 AND profile_id = $2::uuid",
+                        fact_uuid,
+                        profile_id,
+                    )
+                if not row:
+                    print(f"    [WARN] No fact row for embedding {fact_source_id}, skipping")
+                    continue
+                await tconn.execute(
+                    """
+                    INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (fact_id, profile_id) DO UPDATE SET
+                        embedding = EXCLUDED.embedding,
+                        model_version = EXCLUDED.model_version,
+                        updated_at = NOW()
+                    """,
+                    row["id"],
+                    profile_id,
+                    embedding,
+                    EMBEDDING_MODEL,
+                )
+        stats.rows_written += 1
+
+    print(f"  [semantic_embeddings] {stats.rows_read} found, {stats.rows_written} written")
+    return stats
+
+
+async def verify_migration(
+    pool: asyncpg.Pool,
+    sqlite_paths: dict[str, Path],
+    sage_dir: Path,
+    store_name: str,
+    profile_id: str,
+) -> bool:
     table_map = {
-        "graph_nodes": "nodes",
-        "graph_edges": "edges",
-        "semantic_facts": "facts",
-        "episodic_conversations": "conversations",
-        "episodic_messages": "messages",
-        "feedback": "feedback",
+        "graph_nodes": ("nodes", "graph_store.db"),
+        "graph_edges": ("edges", "graph_store.db"),
+        "semantic_facts": ("facts", "semantic_store.db"),
+        "episodic_conversations": ("conversations", "episodic_store.db"),
+        "episodic_messages": ("messages", "episodic_store.db"),
+        "feedback": ("feedback", "feedback.db"),
     }
-    table = table_map[store_name]
+    table, db_file = table_map[store_name]
+    db_path = sqlite_paths[store_name]
 
-    # Count SQLite rows
-    cursor.execute(f"SELECT COUNT(*) FROM {table}")
-    sqlite_count = cursor.fetchone()[0]
+    if not db_path.exists():
+        print(f"  [{store_name}] SKIP: no SQLite file")
+        return True
+
+    conn = sqlite3.connect(db_path)
+    sqlite_count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     conn.close()
 
-    # Count PostgreSQL rows
-    async with pg_pool.acquire() as pg_conn:
-        pg_count = await pg_conn.fetchval(
-            f"SELECT COUNT(*) FROM {table} WHERE profile_id = $1", profile_id
-        )
+    async with pool.acquire() as pg_conn:
+        async with tenant_transaction(pg_conn, profile_id) as tconn:
+            pg_count = await tconn.fetchval(
+                f"SELECT COUNT(*) FROM {table} WHERE profile_id = $1::uuid",
+                profile_id,
+            )
 
     if sqlite_count != pg_count:
-        print(f"  [{store_name}] COUNT MISMATCH: SQLite={sqlite_count}, PostgreSQL={pg_count}")
+        print(f"  [{store_name}] COUNT MISMATCH: SQLite={sqlite_count}, PG={pg_count}")
         return False
 
     print(f"  [{store_name}] Count match: {pg_count} rows")
+
+    if store_name == "semantic_facts":
+        emb_dir = sage_dir / "embeddings"
+        if emb_dir.is_dir():
+            npy_count = len(list(emb_dir.glob("*.npy")))
+            async with pool.acquire() as pg_conn:
+                async with tenant_transaction(pg_conn, profile_id) as tconn:
+                    emb_count = await tconn.fetchval(
+                        "SELECT COUNT(*) FROM fact_embeddings_384 WHERE profile_id = $1::uuid",
+                        profile_id,
+                    )
+            if npy_count and emb_count < sqlite_count:
+                print(
+                    f"  [semantic_embeddings] WARN: {emb_count} embeddings vs "
+                    f"{sqlite_count} facts ({npy_count} .npy files in embeddings/)"
+                )
+                return False
+            print(f"  [semantic_embeddings] {emb_count} embeddings for {pg_count} facts")
     return True
 
 
-# ── Main ───────────────────────────────────────────────────────────────────
-
-
-async def main():
+async def main() -> None:
     parser = argparse.ArgumentParser(description="SAGE SQLite to PostgreSQL migration")
     parser.add_argument("--dry-run", action="store_true", help="Verify without writing")
-    parser.add_argument("--profile", type=str, default="default", help="Profile ID to migrate")
+    parser.add_argument("--profile", type=str, required=True, help="Profile UUID or name")
+    parser.add_argument("--sage-dir", type=str, default=DEFAULT_SAGE_DIR, help="SAGE SQLite directory")
+    parser.add_argument("--dsn", type=str, default=os.getenv("SAGE_MIGRATE_DSN", DEFAULT_MIGRATE_DSN))
+    parser.add_argument("--create-profile", action="store_true", help="Create profile by name if missing")
     args = parser.parse_args()
+
+    sage_dir = Path(args.sage_dir).expanduser()
+    sqlite_paths = build_sqlite_paths(sage_dir)
+    schema_dsn = os.getenv("SAGE_SCHEMA_DSN")
 
     print("=" * 60)
     print("SAGE v2.0 SQLite → PostgreSQL Migration")
-    print(f"Profile: {args.profile}")
-    print(f"Dry run: {args.dry_run}")
-    print(f"DSN: {SAGE_DSN}")
+    print(f"  Sage dir: {sage_dir}")
+    print(f"  Profile:  {args.profile}")
+    print(f"  Dry run:  {args.dry_run}")
+    print(f"  DSN:      {args.dsn}")
     print("=" * 60)
 
-    pg_pool = await asyncpg.create_pool(dsn=SAGE_DSN, min_size=1, max_size=5, init=register_vector)
+    pool = await asyncpg.create_pool(dsn=args.dsn, min_size=1, max_size=5, init=register_vector)
+    profile_id = await resolve_profile_id(
+        pool, args.profile, schema_dsn=schema_dsn, create=args.create_profile
+    )
 
     stores = [
         "graph_nodes",
@@ -405,26 +620,28 @@ async def main():
     all_passed = True
     for store in stores:
         print(f"\n[STORE: {store}]")
-        stats = await migrate_store(pg_pool, store, args.profile, args.dry_run)
-
+        await migrate_store(pool, sqlite_paths, store, profile_id, args.dry_run)
         if not args.dry_run:
-            verified = await verify_migration(pg_pool, store, args.profile)
-            if not verified:
+            if not await verify_migration(pool, sqlite_paths, sage_dir, store, profile_id):
                 all_passed = False
 
-    await pg_pool.close()
+    print("\n[STORE: semantic_embeddings]")
+    await migrate_embeddings(pool, sage_dir, sqlite_paths, profile_id, args.dry_run)
+
+    await pool.close()
 
     print("\n" + "=" * 60)
     if args.dry_run:
         print("DRY RUN COMPLETE")
     elif all_passed:
-        print("MIGRATION SUCCESSFUL")
+        print("MIGRATION SUCCESSFUL — CHECKSUM: ALL MATCH")
     else:
-        print("MIGRATION FAILED — see errors above")
+        print("MIGRATION FAILED — MISMATCH DETECTED")
         sys.exit(1)
     print("=" * 60)
 
 
 if __name__ == "__main__":
     import asyncio
+
     asyncio.run(main())

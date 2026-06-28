@@ -26,6 +26,7 @@ Environment:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -34,7 +35,8 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from contextvars import ContextVar
+from typing import Annotated
 
 import asyncpg
 from argon2 import PasswordHasher
@@ -54,6 +56,8 @@ SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
 SAGE_ENV = os.getenv("SAGE_ENV", "development")
 
 EMBEDDING_DIM = 384
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+API_KEY_PREFIX_LEN = 16
 MAX_METADATA_SIZE = 65536  # bytes
 MAX_BATCH_SIZE = 100
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
@@ -64,6 +68,16 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s [%(request_id)s] %(message)s",
 )
 logger = logging.getLogger("sage")
+_request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = _request_id_ctx.get()
+        return True
+
+
+logger.addFilter(_RequestIdFilter())
 
 # Argon2id hasher
 ph = PasswordHasher(
@@ -174,6 +188,28 @@ class FeedbackRequest(BaseModel):
 _pool: asyncpg.Pool | None = None
 
 
+def parse_uuid(value: str, *, field: str = "id") -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid UUID for {field}",
+        ) from exc
+
+
+def _search_hit(row: asyncpg.Record) -> dict:
+    dist = float(row["distance"])
+    return {
+        "fact_id": str(row["id"]),
+        "text": row["text"],
+        "distance": dist,
+        "score": 1.0 - dist,
+        "fact_type": row["fact_type"],
+        "source": row["source"],
+    }
+
+
 async def get_pool() -> asyncpg.Pool:
     """Return the application-level asyncpg pool."""
     if _pool is None:
@@ -228,8 +264,7 @@ async def authenticate(request: Request) -> str:
     if len(token) < 16:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token too short")
 
-    prefix = token[:8]
-    secret = token[8:]
+    prefix = token[:API_KEY_PREFIX_LEN]
 
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -251,25 +286,24 @@ async def authenticate(request: Request) -> str:
 # ── Rate Limiting (in-memory, per-profile with TTL eviction) ─────────────────
 
 _rate_limit_windows: dict[str, list[float]] = {}
+_rate_limit_lock = asyncio.Lock()
 
 
 async def check_rate_limit(profile_id: str) -> None:
     """Check per-profile rate limit. Raises HTTPException(429) if exceeded."""
     now = time.time()
-    window = _rate_limit_windows.setdefault(profile_id, [])
-    # Remove entries older than 60 seconds
-    cutoff = now - 60.0
-    while window and window[0] < cutoff:
-        window.pop(0)
-    # ponytail: global lock means no race condition between check and append
-    if len(window) >= SAGE_RATE_LIMIT_RPM:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
-    window.append(now)
-    # Evict stale profiles to prevent memory leak (profiles inactive >10 min)
-    stale_cutoff = now - 600.0
-    for pid in list(_rate_limit_windows.keys()):
-        if _rate_limit_windows[pid] and _rate_limit_windows[pid][-1] < stale_cutoff:
-            del _rate_limit_windows[pid]
+    async with _rate_limit_lock:
+        window = _rate_limit_windows.setdefault(profile_id, [])
+        cutoff = now - 60.0
+        while window and window[0] < cutoff:
+            window.pop(0)
+        if len(window) >= SAGE_RATE_LIMIT_RPM:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
+        window.append(now)
+        stale_cutoff = now - 600.0
+        for pid in list(_rate_limit_windows.keys()):
+            if _rate_limit_windows[pid] and _rate_limit_windows[pid][-1] < stale_cutoff:
+                del _rate_limit_windows[pid]
 
 
 # ── FastAPI Lifespan ───────────────────────────────────────────────────────
@@ -315,14 +349,7 @@ async def request_tracing(request: Request, call_next):
     """Add request_id to all logs and responses."""
     request_id = request.headers.get("X-Request-ID", str(uuid.uuid4())[:8])
     request.state.request_id = request_id
-
-    old_factory = logging.getLogRecordFactory()
-    def record_factory(*args, **kwargs):
-        record = old_factory(*args, **kwargs)
-        record.request_id = request_id
-        return record
-    logging.setLogRecordFactory(record_factory)
-
+    token = _request_id_ctx.set(request_id)
     try:
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
@@ -333,6 +360,8 @@ async def request_tracing(request: Request, call_next):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"error": "Internal server error", "request_id": request_id},
         )
+    finally:
+        _request_id_ctx.reset(token)
 
 
 # ── Health Endpoints ───────────────────────────────────────────────────────
@@ -361,16 +390,21 @@ async def readiness_check():
 async def memory_search(request: Request, req: SearchRequest):
     """Semantic nearest-neighbor search over fact embeddings.
 
-    Requires either `query` (text) or `embedding` (vector). If both provided,
-    uses embedding directly (query is ignored for search but may be logged).
+    Requires `embedding` (384-dim vector). Optional `query` is logged only.
 
-    Returns: list of {fact_id, text, similarity, fact_type, source}
+    Returns: list of {fact_id, text, distance, score, fact_type, source}
     """
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
     if req.embedding is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="embedding required")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="embedding required (384-dim vector); server does not embed query text",
+        )
+
+    if req.query:
+        logger.info("memory/search query text provided (embedding used for search): %s", req.query[:80])
 
     embedding = req.embedding
     top_k = req.top_k
@@ -380,7 +414,7 @@ async def memory_search(request: Request, req: SearchRequest):
         if fact_type_filter:
             rows = await conn.fetch(
                 """
-                SELECT f.id, f.text, fe.embedding <=> $1 AS similarity,
+                SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
                        f.fact_type, f.source
                 FROM facts f
                 JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
@@ -393,7 +427,7 @@ async def memory_search(request: Request, req: SearchRequest):
         else:
             rows = await conn.fetch(
                 """
-                SELECT f.id, f.text, fe.embedding <=> $1 AS similarity,
+                SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
                        f.fact_type, f.source
                 FROM facts f
                 JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
@@ -403,16 +437,7 @@ async def memory_search(request: Request, req: SearchRequest):
                 embedding, top_k,
             )
 
-    return [
-        {
-            "fact_id": str(r["id"]),
-            "text": r["text"],
-            "similarity": float(r["similarity"]),
-            "fact_type": r["fact_type"],
-            "source": r["source"],
-        }
-        for r in rows
-    ]
+    return [_search_hit(r) for r in rows]
 
 
 @app.post("/api/v1/memory/store")
@@ -466,7 +491,7 @@ async def memory_store(request: Request, req: StoreRequest):
                 model_version = EXCLUDED.model_version,
                 updated_at = NOW()
             """,
-            actual_fact_id, profile_id, req.embedding, "all-MiniLM-L6-v2",
+            actual_fact_id, profile_id, req.embedding, EMBEDDING_MODEL,
         )
 
     return {"fact_id": str(actual_fact_id)}
@@ -520,7 +545,7 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                     model_version = EXCLUDED.model_version,
                     updated_at = NOW()
                 """,
-                actual_fact_id, profile_id, fact_req.embedding, "all-MiniLM-L6-v2",
+                actual_fact_id, profile_id, fact_req.embedding, EMBEDDING_MODEL,
             )
 
             results.append({"fact_id": str(actual_fact_id), "status": "stored"})
@@ -535,9 +560,9 @@ async def memory_retrieve(request: Request, fact_id: str):
     await check_rate_limit(profile_id)
 
     try:
-        fid = uuid.UUID(fact_id)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID")
+        fid = parse_uuid(fact_id, field="fact_id")
+    except HTTPException:
+        raise
 
     async with db_transaction(profile_id) as conn:
         row = await conn.fetchrow(
@@ -563,10 +588,7 @@ async def memory_delete(request: Request, fact_id: str):
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
-    try:
-        fid = uuid.UUID(fact_id)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID")
+    fid = parse_uuid(fact_id, field="fact_id")
 
     async with db_transaction(profile_id) as conn:
         result = await conn.execute("DELETE FROM facts WHERE id = $1", fid)
@@ -587,13 +609,15 @@ async def memory_context(request: Request, req: SearchRequest):
     await check_rate_limit(profile_id)
 
     if req.embedding is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="embedding required")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="embedding required (384-dim vector)",
+        )
 
     async with db_transaction(profile_id) as conn:
-        # Semantic facts
         fact_rows = await conn.fetch(
             """
-            SELECT f.id, f.text, fe.embedding <=> $1 AS similarity,
+            SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
                    f.fact_type, f.source
             FROM facts f
             JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
@@ -622,7 +646,8 @@ async def memory_context(request: Request, req: SearchRequest):
             {
                 "fact_id": str(r["id"]),
                 "text": r["text"],
-                "similarity": float(r["similarity"]),
+                "distance": float(r["distance"]),
+                "score": 1.0 - float(r["distance"]),
                 "fact_type": r["fact_type"],
             }
             for r in fact_rows
@@ -646,6 +671,8 @@ async def memory_feedback(request: Request, req: FeedbackRequest):
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
+    fact_uuid = parse_uuid(req.fact_id, field="fact_id") if req.fact_id else None
+
     async with db_transaction(profile_id) as conn:
         await conn.execute(
             """
@@ -653,7 +680,7 @@ async def memory_feedback(request: Request, req: FeedbackRequest):
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             """,
             profile_id,
-            uuid.UUID(req.fact_id) if req.fact_id else None,
+            fact_uuid,
             req.query, req.expected_result, req.actual_result, req.rating, req.notes,
         )
 
@@ -692,10 +719,7 @@ async def get_messages(
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
-    try:
-        cid = uuid.UUID(conversation_id)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID")
+    cid = parse_uuid(conversation_id, field="conversation_id")
 
     if limit < 1 or limit > 200:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit must be 1-200")
@@ -746,13 +770,13 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
-    try:
-        cid = uuid.UUID(conversation_id)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID")
+    cid = parse_uuid(conversation_id, field="conversation_id")
 
     async with db_transaction(profile_id) as conn:
-        # Get next sequence number
+        conv = await conn.fetchrow("SELECT id FROM conversations WHERE id = $1", cid)
+        if not conv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
         seq_row = await conn.fetchrow(
             "SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq FROM messages WHERE conversation_id = $1",
             cid,
@@ -775,16 +799,19 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
     return {"message_id": str(msg_id), "sequence_number": seq}
 
 
-@app.post("/api/v1/conversations/{conversation_id}/attachments")
-async def upload_attachment(request: Request, conversation_id: str, req: AttachmentUpload):
-    """Upload a binary attachment."""
+@app.post("/api/v1/conversations/{conversation_id}/messages/{message_id}/attachments")
+async def upload_attachment(
+    request: Request,
+    conversation_id: str,
+    message_id: str,
+    req: AttachmentUpload,
+):
+    """Upload a binary attachment to a message."""
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
 
-    try:
-        cid = uuid.UUID(conversation_id)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID")
+    cid = parse_uuid(conversation_id, field="conversation_id")
+    mid = parse_uuid(message_id, field="message_id")
 
     if len(req.data) > MAX_ATTACHMENT_SIZE:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Attachment too large")
@@ -793,13 +820,25 @@ async def upload_attachment(request: Request, conversation_id: str, req: Attachm
     att_id = uuid.uuid4()
 
     async with db_transaction(profile_id) as conn:
+        msg = await conn.fetchrow(
+            """
+            SELECT id FROM messages
+            WHERE id = $1 AND conversation_id = $2 AND profile_id = $3::uuid
+            """,
+            mid,
+            cid,
+            profile_id,
+        )
+        if not msg:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
         await conn.execute(
             """
             INSERT INTO message_attachments (id, message_id, profile_id, content_type, filename,
                                              size_bytes, sha256, data)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             """,
-            att_id, cid, profile_id, req.content_type, req.filename,
+            att_id, mid, profile_id, req.content_type, req.filename,
             len(req.data), sha, req.data,
         )
 

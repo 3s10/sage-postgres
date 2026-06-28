@@ -11,7 +11,7 @@ Hermes Agent → nginx (TLS 1.3, :8743) → FastAPI (:8744) → PostgreSQL 16 + 
 ### Design Principles
 
 1. **Security by default:** RLS enforced on every table. No tenant can read another's data.
-2. **Minimal dependencies:** Only 7 server dependencies. No Alembic, no slowapi, no pgvector-python.
+2. **Minimal dependencies:** Seven server packages including `pgvector` asyncpg codec for vector I/O.
 3. **Offline embeddings:** Sentence-transformers runs in the ingest worker, not the server.
 4. **Resumable migration:** Batched checkpointing with advisory locks.
 5. **Immutable audit:** pgAudit → rsyslog → SIEM. No in-DB audit log.
@@ -64,11 +64,11 @@ uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
 ### 3. Migrate from v1.0
 
 ```bash
-# Dry run first
-python3 src/sage_migrate.py --dry-run --profile default
+# Dry run first (requires profile UUID)
+python3 src/sage_migrate.py --dry-run --sage-dir ~/.hermes/sage --profile <uuid>
 
 # Execute
-python3 src/sage_migrate.py --profile default
+python3 src/sage_migrate.py --sage-dir ~/.hermes/sage --profile <uuid>
 ```
 
 ### 4. Ingest Hermes Memories

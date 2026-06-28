@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python sources
+        run: python3 -m compileall -q src tests
+      - name: Shellcheck gate scripts
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck tests/*.sh schema/deploy_schema.sh || true
+
+  schema-sql-syntax:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sage_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sage_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy schema
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "postgresql://postgres@localhost:5432/sage_ci" -c "
+            ALTER ROLE sage_app WITH LOGIN PASSWORD 'app';
+            ALTER ROLE sage_schema_owner WITH LOGIN PASSWORD 'owner';
+            ALTER ROLE sage_migrator WITH LOGIN PASSWORD 'migrator';
+          " || true
+          bash schema/deploy_schema.sh "postgresql://postgres@localhost:5432/sage_ci"

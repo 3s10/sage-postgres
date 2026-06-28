@@ -18,6 +18,19 @@ GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO sage_app;
 -- Function grants for app role
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO sage_app;
 
+-- Migrator: tenant-scoped writes via set_config + migration_state management
+GRANT SELECT, INSERT, UPDATE, DELETE ON nodes TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON edges TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON facts TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON fact_embeddings_384 TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON conversations TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON message_attachments TO sage_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON feedback TO sage_migrator;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO sage_migrator;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO sage_migrator;
+GRANT SELECT ON profiles TO sage_migrator;
+
 -- Revoke direct profiles access (Council Round 8)
 REVOKE SELECT ON profiles FROM sage_app;
 
