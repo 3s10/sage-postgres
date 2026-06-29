@@ -80,3 +80,14 @@ async def test_reingest_is_idempotent(tmp_path, pg_conn):
         "SELECT COUNT(*) AS c FROM conversations WHERE profile_id = $1", profile_id
     )
     assert row["c"] == 1
+
+
+def test_build_session_metadata_raises_on_none_guard(tmp_path):
+    """_build_session_metadata raises ValueError when guard_text returns None."""
+    from hermes_ingest import _build_session_metadata
+    from unittest.mock import patch
+    import sage_guard
+
+    with patch("hermes_ingest.guard_text", return_value=None):
+        with pytest.raises(ValueError, match="PII guard returned None"):
+            _build_session_metadata({"extra_field": "some text"})
