@@ -15,6 +15,7 @@ from pathlib import Path
 DB_METHODS = {"fetch", "execute", "fetchrow", "fetchval", "executemany"}
 ALLOWED_CM = {"db_transaction", "tenant_transaction", "pool.acquire"}
 SQLITE_NAMES = {"sqlite_conn", "cursor"}
+SAFE_DB_FUNCTIONS = frozenset({"src/sage_db.py::set_tenant"})
 
 
 class TenantBoundaryChecker(ast.NodeVisitor):
@@ -22,6 +23,7 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         self.filename = filename
         self.allowed_names: set[str] = set()
         self.sqlite_names: set[str] = set()
+        self.in_safe_function: bool = False
         self.bad: list[str] = []
 
     def _is_sqlite_target(self, node: ast.AST) -> bool:
@@ -30,6 +32,20 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         if isinstance(node, ast.Attribute):
             return self._is_sqlite_target(node.value)
         return False
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        old = self.in_safe_function
+        qualified = f"{self.filename}::{node.name}"
+        self.in_safe_function = qualified in SAFE_DB_FUNCTIONS
+        self.generic_visit(node)
+        self.in_safe_function = old
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        old = self.in_safe_function
+        qualified = f"{self.filename}::{node.name}"
+        self.in_safe_function = qualified in SAFE_DB_FUNCTIONS
+        self.generic_visit(node)
+        self.in_safe_function = old
 
     def visit_Assign(self, node: ast.Assign) -> None:
         # Heuristic: variables assigned from sqlite3.connect(...) or .cursor()
@@ -84,6 +100,8 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute) and node.func.attr in DB_METHODS:
             if self._is_sqlite_target(node.func.value):
                 return
+            if self.in_safe_function:
+                return
             if isinstance(node.func.value, ast.Name) and node.func.value.id not in self.allowed_names:
                 self.bad.append(
                     f"{self.filename}:{node.lineno} {node.func.value.id}.{node.func.attr}() outside tenant transaction"
@@ -95,8 +113,6 @@ def main() -> int:
     print("WARN: chained DB calls (e.g., (await pool.acquire()).fetch) are not checked in v1")
     bad: list[str] = []
     for p in Path("src").rglob("*.py"):
-        if p.name == "sage_db.py":
-            continue
         tree = ast.parse(p.read_text())
         checker = TenantBoundaryChecker(str(p))
         for stmt in tree.body:
