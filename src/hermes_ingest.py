@@ -29,14 +29,24 @@ SECTION_DELIMITER = "\n§\n"
 MAX_SECTION_LENGTH = 65536
 
 
-def _build_session_metadata(row_dict: dict, *, guard: bool = False) -> str:
-    out = {}
+def _build_session_metadata(row_dict: dict[str, object]) -> str:
+    """Build JSON metadata from a SQLite row dict, guarding string values for PII.
+
+    Only string values are passed through guard_text. Non-string values
+    (int, float, None) are included as-is since they cannot contain PII patterns.
+    Raises ValueError if guard_text returns None (unexpected guard failure).
+    """
+    out: dict[str, object] = {}
     for k, v in row_dict.items():
         if k in ("id", "started_at", "title", "source"):
             continue
-        if guard and isinstance(v, str):
-            v = guard_text(v, field=f"metadata.{k}") or v
-        out[k] = v
+        if isinstance(v, str):
+            cleaned = guard_text(v, field=f"metadata.{k}")
+            if cleaned is None:
+                raise ValueError(f"PII guard returned None for metadata.{k}; value={v!r}")
+            out[k] = cleaned
+        else:
+            out[k] = v
     return json.dumps(out)
 
 
@@ -96,13 +106,8 @@ def _profile_lock_key(profile_id: str) -> int:
 
 async def _acquire_profile_lock(conn: asyncpg.Connection, profile_id: str) -> None:
     key = _profile_lock_key(profile_id)
-    # pg Advisory locks are 64-bit signed; use negative to avoid collisions with app locks
-    await conn.execute("SELECT pg_advisory_lock($1::bigint)", key)
-
-
-async def _release_profile_lock(conn: asyncpg.Connection, profile_id: str) -> None:
-    key = _profile_lock_key(profile_id)
-    await conn.execute("SELECT pg_advisory_unlock($1::bigint)", key)
+    # xact_lock is auto-released on transaction end (commit or rollback)
+    await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", key)
 
 
 async def ingest_sessions(sqlite_path: str, profile_id: str, conn: asyncpg.Connection) -> dict[str, str]:
