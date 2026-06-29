@@ -25,3 +25,38 @@ CREATE POLICY profiles_rls ON profiles
     USING (id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
 COMMENT ON TABLE profiles IS 'Tenant isolation boundary. API keys hashed with Argon2id.';
+
+-- Profile provisioning bypasses FORCE RLS (used by migrate --create-profile and ops tooling)
+CREATE OR REPLACE FUNCTION create_sage_profile(
+    p_id UUID,
+    p_name TEXT,
+    p_api_key_prefix TEXT,
+    p_api_key_hash TEXT,
+    p_metadata JSONB DEFAULT '{}'::jsonb
+) RETURNS UUID AS $$
+BEGIN
+    INSERT INTO profiles (id, name, api_key_prefix, api_key_hash, metadata)
+    VALUES (p_id, p_name, p_api_key_prefix, p_api_key_hash, p_metadata)
+    ON CONFLICT (id) DO NOTHING;
+    RETURN p_id;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public, pg_temp;
+
+ALTER FUNCTION create_sage_profile(UUID, TEXT, TEXT, TEXT, JSONB) OWNER TO sage_schema_owner;
+
+-- Migrator profile lookup without exposing credential columns (H6)
+CREATE OR REPLACE FUNCTION lookup_profile_by_name(p_name TEXT)
+RETURNS UUID AS $$
+    SELECT id FROM profiles WHERE name = p_name LIMIT 1;
+$$ LANGUAGE sql SECURITY DEFINER STABLE
+SET search_path = public, pg_temp;
+
+CREATE OR REPLACE FUNCTION profile_exists(p_id UUID)
+RETURNS BOOLEAN AS $$
+    SELECT EXISTS(SELECT 1 FROM profiles WHERE id = p_id);
+$$ LANGUAGE sql SECURITY DEFINER STABLE
+SET search_path = public, pg_temp;
+
+ALTER FUNCTION lookup_profile_by_name(TEXT) OWNER TO sage_schema_owner;
+ALTER FUNCTION profile_exists(UUID) OWNER TO sage_schema_owner;

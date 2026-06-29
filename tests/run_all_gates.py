@@ -43,7 +43,7 @@ def main() -> int:
 
     require = require_live()
     failed = []
-    skipped = []
+    skipped: list[str] = []
 
     for num, script, runner in GATES:
         path = TESTS / script
@@ -56,13 +56,30 @@ def main() -> int:
                 skipped.append(num)
             continue
         print(f"\n{'=' * 60}\nRunning Gate {num}: {script}\n{'=' * 60}")
-        result = subprocess.run([runner, str(path)], cwd=TESTS, env=os.environ.copy())
+        result = subprocess.run(
+            [runner, str(path)],
+            cwd=TESTS,
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+        )
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        if result.stderr:
+            print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
         if result.returncode != 0:
             failed.append(num)
+        elif "SKIP:" in result.stdout and "PASSED" not in result.stdout:
+            skipped.append(num)
 
     print(f"\n{'=' * 60}")
+    if skipped:
+        print(f"Skipped gates: {', '.join(skipped)}")
     if failed:
         print(f"FAILED gates: {', '.join(failed)}")
+        return 1
+    if require and skipped:
+        print(f"FAILED: {len(skipped)} gate(s) skipped with --require-live")
         return 1
     if require:
         print("ALL GATES PASSED")

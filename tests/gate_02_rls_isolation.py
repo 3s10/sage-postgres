@@ -7,10 +7,13 @@ import uuid
 
 from helpers import DSN, gate_skip, set_profile, tenant_conn
 
-SCHEMA_DSN = os.getenv("SAGE_SCHEMA_DSN", DSN)
+SCHEMA_DSN = os.getenv("SAGE_SCHEMA_DSN")
 
 
 async def seed_profiles(profile_a: uuid.UUID, profile_b: uuid.UUID) -> bool:
+    if not SCHEMA_DSN:
+        print("  WARN: SAGE_SCHEMA_DSN not set; cannot seed profiles")
+        return False
     try:
         conn = await tenant_conn(SCHEMA_DSN)
     except Exception as exc:
@@ -18,13 +21,12 @@ async def seed_profiles(profile_a: uuid.UUID, profile_b: uuid.UUID) -> bool:
         return False
     try:
         await conn.execute(
-            """
-            INSERT INTO profiles (id, name, api_key_prefix, api_key_hash)
-            VALUES ($1, 'gate02_a', $2, 'hash_a'), ($3, 'gate02_b', $4, 'hash_b')
-            ON CONFLICT DO NOTHING
-            """,
+            "SELECT create_sage_profile($1, 'gate02_a', $2, 'hash_a')",
             profile_a,
             f"g02a{profile_a.hex[:12]}",
+        )
+        await conn.execute(
+            "SELECT create_sage_profile($1, 'gate02_b', $2, 'hash_b')",
             profile_b,
             f"g02b{profile_b.hex[:12]}",
         )

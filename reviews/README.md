@@ -4,7 +4,8 @@ Adversarial and council review documents for `3s10/sage-postgres`.
 
 | Document | Verdict | Notes |
 |:---|:---|:---|
-| `adversarial_review_v3.2_skills_full_audit.md` | **REJECT** | Latest; skills-guided full audit |
+| `adversarial_review_v3.3_full_audit.md` | **REJECT** | Latest @ `c6bcf38`; jCodeMunch + dual adversarial pass |
+| `adversarial_review_v3.2_skills_full_audit.md` | **REJECT** | Skills-guided full audit |
 | `adversarial_review_v3.1_post_fix_audit.md` | **REJECT** | Post Phase 0–5 fixes |
 | `adversarial_review_v3.0_full_audit.md` | **REJECT** | Initial brutal audit (38 issues) |
 | `council_round7_v3.0_verification.md` | 7-fix sample APPROVE | Not full ship sign-off |

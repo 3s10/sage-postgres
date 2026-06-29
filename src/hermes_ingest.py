@@ -10,7 +10,6 @@ import hashlib
 import json
 import sqlite3
 import sys
-import struct
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +19,7 @@ import asyncpg
 from sentence_transformers import SentenceTransformer
 
 from sage_db import tenant_transaction
-from sage_guard import guard_text
+from sage_guard import guard_json, guard_text
 
 BATCH_SIZE = 500
 EMBEDDING_DIM = 384
@@ -132,8 +131,8 @@ async def ingest_sessions(sqlite_path: str, profile_id: str, conn: asyncpg.Conne
             "id": sage_id,
             "hermes_session_id": hermes_id,
             "profile_id": profile_id,
-            "title": row_get(row, "title"),
-            "source": row_get(row, "source", "cli"),
+            "title": guard_text(row_get(row, "title"), field="title"),
+            "source": guard_text(row_get(row, "source", "cli"), field="source") or "cli",
             "started_at": datetime.fromtimestamp(row["started_at"], tz=timezone.utc),
             "metadata": _build_session_metadata(sqlite_dict(row)),
         })
@@ -205,16 +204,23 @@ async def ingest_messages(
                 "sequence_number": seq,
                 "role": msg["role"],
                 "content": guard_text(row_get(msg, "content"), field="content"),
-                "tool_call_id": row_get(msg, "tool_call_id"),
-                "tool_name": row_get(msg, "tool_name"),
-                "tool_calls": json.dumps(row_get(msg, "tool_calls", [])),
+                "tool_call_id": guard_text(row_get(msg, "tool_call_id"), field="tool_call_id"),
+                "tool_name": guard_text(row_get(msg, "tool_name"), field="tool_name"),
+                "tool_calls": json.dumps(
+                    guard_json(row_get(msg, "tool_calls", []), field="tool_calls")
+                ),
                 "token_count": row_get(msg, "token_count"),
                 "reasoning": guard_text(row_get(msg, "reasoning"), field="reasoning"),
-                "metadata": json.dumps({
-                    k: v for k, v in d.items()
-                    if k not in ("id", "session_id", "role", "content", "tool_call_id",
-                                 "tool_name", "tool_calls", "token_count", "reasoning")
-                }),
+                "metadata": json.dumps(
+                    guard_json(
+                        {
+                            k: v for k, v in d.items()
+                            if k not in ("id", "session_id", "role", "content", "tool_call_id",
+                                         "tool_name", "tool_calls", "token_count", "reasoning")
+                        },
+                        field="metadata",
+                    )
+                ),
                 "created_at": (
                     datetime.fromtimestamp(msg["created_at"], tz=timezone.utc)
                     if row_get(msg, "created_at") else datetime.now(timezone.utc)
@@ -279,12 +285,13 @@ async def ingest_memory_md(
     batch = []
     for section in sections:
         text = guard_text(section["content"], field="text")
+        text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
         batch.append({
             "id": str(uuid.uuid4()),
             "profile_id": profile_id,
             "fact_type": fact_type,
             "text": text,
-            "text_hash": section["hash"],
+            "text_hash": text_hash,
             "source": Path(file_path).name,
             "confidence": 1.0,
             "metadata": "{}",
@@ -315,6 +322,7 @@ async def _insert_facts_batch(conn: asyncpg.Connection, batch: list[dict], model
             updated_at = NOW()
         WHERE facts.text IS DISTINCT FROM EXCLUDED.text
            OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
+           OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
         """,
         [(r["id"], r["profile_id"], r["fact_type"], r["text"], r["text_hash"],
           r["source"], r["confidence"], r["metadata"]) for r in batch],
@@ -417,20 +425,28 @@ async def main() -> None:
     ok = False
 
     try:
-        print("\n[1/4] Ingesting sessions...")
-        session_map = await ingest_sessions(backup_path, profile_id, pg_conn)
+        async with pg_conn.transaction():
+            await _acquire_profile_lock(pg_conn, profile_id)
+            print("\n[1/4] Ingesting sessions...")
+            session_map = await ingest_sessions(backup_path, profile_id, pg_conn)
 
-        print("\n[2/4] Ingesting messages...")
-        await ingest_messages(backup_path, session_map, profile_id, pg_conn)
+            print("\n[2/4] Ingesting messages...")
+            await ingest_messages(backup_path, session_map, profile_id, pg_conn)
 
-        print(f"\n[3/4] Ingesting {memories_dir / 'MEMORY.md'}...")
-        await ingest_memory_md(str(memories_dir / "MEMORY.md"), profile_id, "agent_memory", pg_conn, embedder)
+            print(f"\n[3/4] Ingesting {memories_dir / 'MEMORY.md'}...")
+            await ingest_memory_md(
+                str(memories_dir / "MEMORY.md"), profile_id, "agent_memory", pg_conn, embedder
+            )
 
-        print(f"\n[4/4] Ingesting {memories_dir / 'USER.md'}...")
-        await ingest_memory_md(str(memories_dir / "USER.md"), profile_id, "user_profile", pg_conn, embedder)
+            print(f"\n[4/4] Ingesting {memories_dir / 'USER.md'}...")
+            await ingest_memory_md(
+                str(memories_dir / "USER.md"), profile_id, "user_profile", pg_conn, embedder
+            )
 
-        print("\n[VERIFY] Checking ingestion...")
-        ok = await verify_ingestion(backup_path, pg_conn, profile_id)
+            print("\n[VERIFY] Checking ingestion...")
+            ok = await verify_ingestion(backup_path, pg_conn, profile_id)
+            if not ok:
+                raise RuntimeError("ingestion verification failed")
     finally:
         await pg_conn.close()
 

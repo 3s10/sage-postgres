@@ -65,6 +65,25 @@ async def verify_schema() -> bool:
             )
             print(f"  [OK] FORCE RLS: {table}")
 
+        ok = await conn.fetchval(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'migration_state'
+              AND column_name = 'profile_id'
+            """
+        )
+        assert ok, "migration_state.profile_id missing (per-profile checkpoints)"
+        print("  [OK] migration_state.profile_id column")
+
+        for fn in ("lookup_profile_by_name", "profile_exists", "create_sage_profile"):
+            ok = await conn.fetchval(
+                "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid "
+                "WHERE n.nspname = 'public' AND p.proname = $1",
+                fn,
+            )
+            assert ok, f"Function {fn} missing"
+            print(f"  [OK] Function: {fn}")
+
         print("[Gate 01] PASSED")
         return True
     except AssertionError as exc:

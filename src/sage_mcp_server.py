@@ -39,14 +39,16 @@ from contextvars import ContextVar
 from typing import Annotated
 
 import asyncpg
-from argon2 import PasswordHasher
+from asyncpg.exceptions import CheckViolationError
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pgvector.asyncpg import register_vector
 from pydantic import BaseModel, Field, field_validator
 
 from pii_guard import PiiPolicy
-from sage_guard import DEFAULT_POLICY, guard_text
+from sage_auth import AuthenticationError, verify_bearer_token
+from sage_guard import DEFAULT_POLICY, PiiRejectionError, guard_json, guard_text, scan_attachment
+from sage_types import FactType
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
@@ -77,14 +79,27 @@ if SAGE_WORKERS > 1 and not os.getenv("SAGE_RATE_LIMIT_BACKEND"):
 SAGE_RATE_LIMIT_RPM = _env_int("SAGE_RATE_LIMIT_RPM", 1000)
 SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
 SAGE_ENV = os.getenv("SAGE_ENV", "development")
+if SAGE_ENV not in {"development", "staging", "production"}:
+    raise SystemExit(f"SAGE_ENV must be development|staging|production, got {SAGE_ENV!r}")
 SAGE_PII_POLICY = DEFAULT_POLICY
 
 EMBEDDING_DIM = 384
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-API_KEY_PREFIX_LEN = 8
+API_KEY_PREFIX_LEN = 16
 MAX_METADATA_SIZE = 65536  # bytes
 MAX_BATCH_SIZE = 100
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
+ALLOWED_ATTACHMENT_TYPES = frozenset({
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "application/xml",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "application/pdf",
+})
 
 # Logging setup
 logging.basicConfig(
@@ -103,15 +118,6 @@ class _RequestIdFilter(logging.Filter):
 
 logger.addFilter(_RequestIdFilter())
 
-# Argon2id hasher
-ph = PasswordHasher(
-    time_cost=3,
-    memory_cost=65536,
-    parallelism=4,
-    hash_len=32,
-    salt_len=16,
-)
-
 # ── Pydantic Models ────────────────────────────────────────────────────────
 
 
@@ -123,7 +129,7 @@ class SearchRequest(BaseModel):
         default=None, min_length=EMBEDDING_DIM, max_length=EMBEDDING_DIM
     )]
     top_k: Annotated[int, Field(default=5, ge=1, le=50)]
-    fact_type: Annotated[str | None, Field(default=None, pattern=r"^[a-z_]+$")]
+    fact_type: Annotated[FactType | None, Field(default=None)]
 
     @field_validator("embedding")
     @classmethod
@@ -140,7 +146,7 @@ class StoreRequest(BaseModel):
     embedding: Annotated[list[float], Field(
         ..., min_length=EMBEDDING_DIM, max_length=EMBEDDING_DIM
     )]
-    fact_type: Annotated[str, Field(default="concept", pattern=r"^[a-z_]+")]
+    fact_type: Annotated[FactType, Field(default=FactType.CONCEPT)]
     source: Annotated[str | None, Field(default=None, max_length=256)]
     confidence: Annotated[float, Field(default=1.0, ge=0.0, le=1.0)]
     metadata: Annotated[dict, Field(default_factory=dict)]
@@ -173,6 +179,13 @@ class CreateConversationRequest(BaseModel):
     source: Annotated[str, Field(default="cli", max_length=64)]
     metadata: Annotated[dict, Field(default_factory=dict)]
 
+    @field_validator("metadata")
+    @classmethod
+    def _metadata_size(cls, v: dict) -> dict:
+        if len(json.dumps(v)) > MAX_METADATA_SIZE:
+            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
+        return v
+
 
 class AppendMessageRequest(BaseModel):
     """Append a message to an existing conversation."""
@@ -185,6 +198,13 @@ class AppendMessageRequest(BaseModel):
     token_count: Annotated[int | None, Field(default=None, ge=0)]
     reasoning: Annotated[str | None, Field(default=None)]
     metadata: Annotated[dict, Field(default_factory=dict)]
+
+    @field_validator("metadata")
+    @classmethod
+    def _metadata_size(cls, v: dict) -> dict:
+        if len(json.dumps(v)) > MAX_METADATA_SIZE:
+            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
+        return v
 
 
 class AttachmentUpload(BaseModel):
@@ -228,8 +248,45 @@ def guard_sensitive_text(text: str | None, *, field: str = "text") -> str | None
         return text
     try:
         return guard_text(text, field=field, policy=SAGE_PII_POLICY)
-    except ValueError as exc:
+    except PiiRejectionError as exc:
         logger.warning("PII rejected on %s: %s", field, exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+
+def guard_sensitive_json(value: object, *, field: str = "metadata") -> object:
+    """Apply SAGE_PII_POLICY to JSON-like metadata before persistence."""
+    if SAGE_PII_POLICY == PiiPolicy.OFF:
+        return value
+    try:
+        return guard_json(value, field=field, policy=SAGE_PII_POLICY)
+    except PiiRejectionError as exc:
+        logger.warning("PII rejected on %s: %s", field, exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+
+def guard_sensitive_attachment(
+    data: bytes,
+    *,
+    field: str,
+    content_type: str,
+    filename: str | None = None,
+) -> None:
+    """Apply PII/secret scan to attachment metadata and scannable payloads."""
+    if filename is not None:
+        guard_sensitive_text(filename, field=f"{field}.filename")
+    guard_sensitive_text(content_type, field=f"{field}.content_type")
+    if SAGE_PII_POLICY == PiiPolicy.OFF:
+        return
+    try:
+        scan_attachment(data, field=field, content_type=content_type, policy=SAGE_PII_POLICY)
+    except PiiRejectionError as exc:
+        logger.warning("Attachment rejected on %s: %s", field, exc)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
@@ -304,26 +361,14 @@ async def authenticate(request: Request) -> str:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token")
 
     token = auth[7:].strip()
-    if len(token) < 16:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token too short")
-
-    prefix = token[:API_KEY_PREFIX_LEN]
-
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow("SELECT * FROM verify_api_key($1)", prefix)
-        if row is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key prefix")
-
-        profile_id = row["profile_id"]
-        stored_hash = row["api_key_hash"]
-
     try:
-        ph.verify(stored_hash, token)
-    except Exception:
+        return await verify_bearer_token(
+            await get_pool(),
+            token,
+            prefix_len=API_KEY_PREFIX_LEN,
+        )
+    except AuthenticationError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
-
-    return str(profile_id)
 
 
 # ── Rate Limiting (in-memory, per-profile with TTL eviction) ─────────────────
@@ -386,6 +431,16 @@ app = FastAPI(
 
 
 
+@app.exception_handler(CheckViolationError)
+async def check_violation_handler(request: Request, exc: CheckViolationError) -> JSONResponse:
+    request_id = _request_id_ctx.get("-")
+    logger.warning("Constraint violation request_id=%s", request_id)
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": "Invalid value violates database constraint", "request_id": request_id},
+    )
+
+
 @app.exception_handler(asyncpg.PostgresError)
 async def postgres_error_handler(request: Request, exc: asyncpg.PostgresError) -> JSONResponse:
     request_id = _request_id_ctx.get("-")
@@ -443,9 +498,12 @@ async def readiness_check():
 async def memory_search(request: Request, req: SearchRequest):
     """Semantic search across fact embeddings with optional fact_type filter."""
     profile_id = await authenticate(request)
-    if req.fact_type:
-        await guard_sensitive_text(req.fact_type, field="fact_type")
-
+    await check_rate_limit(profile_id)
+    if req.embedding is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="embedding required (384-dim vector)",
+        )
     async with db_transaction(profile_id) as conn:
         params: list = [req.embedding]
         query = (
@@ -455,7 +513,7 @@ async def memory_search(request: Request, req: SearchRequest):
             "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
         )
         if req.fact_type:
-            params.append(req.fact_type)
+            params.append(req.fact_type.value)
             query += "WHERE f.fact_type = $2\n"
         else:
             query += "WHERE TRUE\n"
@@ -491,6 +549,7 @@ async def memory_store(request: Request, req: StoreRequest):
     await check_rate_limit(profile_id)
 
     text = guard_sensitive_text(req.text, field="text")
+    metadata = guard_sensitive_json(req.metadata, field="metadata")
     text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
     fact_id = uuid.uuid4()
 
@@ -508,9 +567,10 @@ async def memory_store(request: Request, req: StoreRequest):
                 updated_at = NOW()
             WHERE facts.text IS DISTINCT FROM EXCLUDED.text
                OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
+               OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
             """,
-            fact_id, profile_id, req.fact_type, text, text_hash,
-            req.source, req.confidence, json.dumps(req.metadata),
+            fact_id, profile_id, req.fact_type.value, text, text_hash,
+            req.source, req.confidence, json.dumps(metadata),
         )
 
         # Get actual fact_id (may be existing on conflict)
@@ -550,6 +610,7 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
     async with db_transaction(profile_id) as conn:
         for fact_req in req.facts:
             text = guard_sensitive_text(fact_req.text, field="text")
+            metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
             text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
             fact_id = uuid.uuid4()
 
@@ -565,9 +626,10 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                     updated_at = NOW()
                 WHERE facts.text IS DISTINCT FROM EXCLUDED.text
                    OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
+                   OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
                 """,
-                fact_id, profile_id, fact_req.fact_type, text, text_hash,
-                fact_req.source, fact_req.confidence, json.dumps(fact_req.metadata),
+                fact_id, profile_id, fact_req.fact_type.value, text, text_hash,
+                fact_req.source, fact_req.confidence, json.dumps(metadata),
             )
 
             row = await conn.fetchrow(
@@ -740,13 +802,16 @@ async def create_conversation(request: Request, req: CreateConversationRequest):
     await check_rate_limit(profile_id)
 
     conv_id = uuid.uuid4()
+    title = guard_sensitive_text(req.title, field="title")
+    source = guard_sensitive_text(req.source, field="source")
+    metadata = guard_sensitive_json(req.metadata, field="metadata")
     async with db_transaction(profile_id) as conn:
         await conn.execute(
             """
             INSERT INTO conversations (id, profile_id, title, source, metadata)
             VALUES ($1, $2, $3, $4, $5)
             """,
-            conv_id, profile_id, req.title, req.source, json.dumps(req.metadata),
+            conv_id, profile_id, title, source, json.dumps(metadata),
         )
 
     return {"conversation_id": str(conv_id)}
@@ -767,6 +832,8 @@ async def get_messages(
 
     if limit < 1 or limit > 200:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit must be 1-200")
+    if offset < 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="offset must be >= 0")
 
     async with db_transaction(profile_id) as conn:
         # Verify conversation exists and belongs to tenant
@@ -816,9 +883,16 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
     cid = parse_uuid(conversation_id, field="conversation_id")
     content = guard_sensitive_text(req.content, field="content")
     reasoning = guard_sensitive_text(req.reasoning, field="reasoning")
+    tool_call_id = guard_sensitive_text(req.tool_call_id, field="tool_call_id")
+    tool_name = guard_sensitive_text(req.tool_name, field="tool_name")
+    tool_calls = guard_sensitive_json(req.tool_calls, field="tool_calls") if req.tool_calls else None
+    metadata = guard_sensitive_json(req.metadata, field="metadata")
 
     async with db_transaction(profile_id) as conn:
-        conv = await conn.fetchrow("SELECT id FROM conversations WHERE id = $1", cid)
+        conv = await conn.fetchrow(
+            "SELECT id FROM conversations WHERE id = $1 FOR UPDATE",
+            cid,
+        )
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
@@ -836,9 +910,9 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             """,
             msg_id, cid, profile_id, seq, req.role, content,
-            req.tool_call_id, req.tool_name,
-            json.dumps(req.tool_calls) if req.tool_calls else None,
-            req.token_count, reasoning, json.dumps(req.metadata),
+            tool_call_id, tool_name,
+            json.dumps(tool_calls) if tool_calls else None,
+            req.token_count, reasoning, json.dumps(metadata),
         )
 
     return {"message_id": str(msg_id), "sequence_number": seq}
@@ -860,6 +934,23 @@ async def upload_attachment(
 
     if len(req.data) > MAX_ATTACHMENT_SIZE:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Attachment too large")
+    if req.size_bytes != len(req.data):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="size_bytes must match data length",
+        )
+    if req.content_type not in ALLOWED_ATTACHMENT_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"content_type not allowed: {req.content_type}",
+        )
+
+    guard_sensitive_attachment(
+        req.data,
+        field="attachment",
+        content_type=req.content_type,
+        filename=req.filename,
+    )
 
     sha = hashlib.sha256(req.data).hexdigest()
     att_id = uuid.uuid4()

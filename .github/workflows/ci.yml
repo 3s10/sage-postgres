@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install -r src/requirements-server.txt -r src/requirements-migrate.txt requests
+        run: pip install -r src/requirements-server.txt -r src/requirements-migrate.txt requests pytest pytest-asyncio httpx
       - name: Deploy schema
         env:
           PGPASSWORD: postgres
@@ -65,12 +65,73 @@ jobs:
             EXCEPTION WHEN duplicate_object THEN NULL; END \$\$;
           "
           bash schema/deploy_schema.sh "postgresql://postgres@localhost:5432/sage_ci"
+      - name: Seed CI profile
+        env:
+          SAGE_SCHEMA_DSN: postgresql://sage_schema_owner:owner@localhost:5432/sage_ci
+        run: |
+          export SAGE_API_KEY=$(PYTHONPATH=src python3 tests/seed_ci_profile.py)
+          echo "SAGE_API_KEY=$SAGE_API_KEY" >> "$GITHUB_ENV"
+          echo "SAGE_TEST_PROFILE=00000000-0000-4000-8000-c10000000001" >> "$GITHUB_ENV"
+      - name: Run ingest import gate
+        env:
+          SAGE_GATES_REQUIRE_LIVE: "1"
+        run: PYTHONPATH=src python3 tests/gate_12_ingest_import.py
       - name: Run live schema gate
         env:
           SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
           SAGE_GATES_REQUIRE_LIVE: "1"
         run: python3 tests/gate_01_schema_verify.py
-      - name: Run PII unit gate
+      - name: Run RLS isolation gate
         env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_SCHEMA_DSN: postgresql://sage_schema_owner:owner@localhost:5432/sage_ci
           SAGE_GATES_REQUIRE_LIVE: "1"
-        run: PYTHONPATH=src python3 tests/gate_10_pii_reject.py
+        run: python3 tests/gate_02_rls_isolation.py
+      - name: Run connection stress gate
+        env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_GATES_REQUIRE_LIVE: "1"
+        run: python3 tests/gate_04_connection_stress.py
+      - name: Run HNSW performance gate
+        env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_TEST_PROFILE: "00000000-0000-4000-8000-c10000000001"
+          SAGE_GATES_REQUIRE_LIVE: "1"
+        run: python3 tests/gate_07_hnsw_perf.py
+      - name: Run migration dry-run gate
+        env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_MIGRATE_DSN: postgresql://sage_migrator:migrator@localhost:5432/sage_ci
+          SAGE_TEST_PROFILE: "00000000-0000-4000-8000-c10000000001"
+          SAGE_GATES_REQUIRE_LIVE: "1"
+        run: bash tests/gate_06_migration_dryrun.sh
+      - name: Run security pytest suite
+        env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_TEST_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_SCHEMA_DSN: postgresql://sage_schema_owner:owner@localhost:5432/sage_ci
+        run: |
+          PYTHONPATH=src pytest tests/test_guard.py tests/test_pii_guard.py tests/test_migrate_hotfix.py tests/test_server_security.py tests/test_tenant_http_isolation.py tests/test_message_sequence.py -v --tb=short
+      - name: Tenant boundary lint
+        run: python3 scripts/lint_tenant_boundary.py
+      - name: Seed CI profile and start MCP server
+        env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_SCHEMA_DSN: postgresql://sage_schema_owner:owner@localhost:5432/sage_ci
+        run: |
+          PYTHONPATH=src uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8744/health && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8744/health
+      - name: Run HTTP gates
+        env:
+          SAGE_BASE_URL: http://127.0.0.1:8744
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_GATES_REQUIRE_LIVE: "1"
+        run: |
+          python3 tests/gate_03_api_key.py
+          python3 tests/gate_08_health_probe.py
+          python3 tests/gate_10_pii_reject.py
+          python3 tests/gate_11_attachment_route.py

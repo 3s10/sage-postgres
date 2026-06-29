@@ -30,6 +30,9 @@ CLEAN_SAMPLES = [
 SENSITIVE_SAMPLES = [
     ("email", "Contact alice@example.com tomorrow"),
     ("ssn", "SSN 123-45-6789 on file"),
+    ("ssn_spaced", "number 123 45 6789"),
+    ("email_evasion", "reach alice [at] example [dot] com"),
+    ("jwt", "bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.sig"),
 ]
 
 

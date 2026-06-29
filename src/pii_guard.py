@@ -23,7 +23,9 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("phone", re.compile(r"\b(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?){2}\d{4}\b")),
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("ssn", re.compile(r"\b\d{3}\s+\d{2}\s+\d{4}\b")),
     ("credit_card", re.compile(r"\b(?:\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{1,4}|\d{4}[- ]\d{6}[- ]\d{5})\b")),
+    ("credit_card", re.compile(r"\b\d{13,19}\b")),
     ("ipv4", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b")),
     (
         "api_secret",
@@ -34,6 +36,14 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"xox[baprs]-[A-Za-z0-9-]{10,})\b"
         ),
     ),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")),
+)
+
+_CONTEXT_SSN = re.compile(
+    r"(?i)\b(?:ssn|social\s*security)\s*[#:=]?\s*(\d{9}|\d{3}[\s-]?\d{2}[\s-]?\d{4})"
+)
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]{0,8192}?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
 )
 
 _REDACT_LABEL = {
@@ -43,22 +53,81 @@ _REDACT_LABEL = {
     "credit_card": "[REDACTED-PAN]",
     "ipv4": "[REDACTED-IP]",
     "api_secret": "[REDACTED-SECRET]",
+    "jwt": "[REDACTED-JWT]",
+    "private_key": "[REDACTED-KEY]",
 }
 
 
-def find_pii(text: str) -> list[PiiHit]:
-    if not text:
-        return []
+def _luhn_valid(digits: str) -> bool:
+    if not digits.isdigit() or not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch)
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _normalize_evasion(text: str) -> str:
+    """Collapse common obfuscation patterns before a second scan pass."""
+    out = text
+    out = re.sub(r"(?i)\(at\)|\[at\]|\s+at\s+", "@", out)
+    out = re.sub(r"(?i)\(dot\)|\[dot\]|\s+dot\s+", ".", out)
+    out = re.sub(r"\s*@\s*", "@", out)
+    out = re.sub(r"\s*\.\s*", ".", out)
+    return out
+
+
+def _merge_hits(hits: list[PiiHit]) -> list[PiiHit]:
+    if not hits:
+        return hits
+    ordered = sorted(hits, key=lambda h: (h.span[0], h.span[1]))
+    merged: list[PiiHit] = [ordered[0]]
+    for hit in ordered[1:]:
+        prev = merged[-1]
+        if hit.span[0] <= prev.span[1]:
+            merged[-1] = PiiHit(prev.kind, (prev.span[0], max(prev.span[1], hit.span[1])))
+        else:
+            merged.append(hit)
+    return merged
+
+
+def _find_context_ssn(text: str) -> list[PiiHit]:
+    hits: list[PiiHit] = []
+    for match in _CONTEXT_SSN.finditer(text):
+        hits.append(PiiHit("ssn", match.span()))
+    return hits
+
+
+def _find_pem_blocks(text: str) -> list[PiiHit]:
+    return [PiiHit("private_key", m.span()) for m in _PEM_BLOCK.finditer(text)]
+
+
+def _scan_patterns(text: str) -> list[PiiHit]:
     hits: list[PiiHit] = []
     for kind, pattern in _PATTERNS:
         for match in pattern.finditer(text):
             if kind == "credit_card":
                 digits = re.sub(r"\D", "", match.group())
-                if len(digits) < 13 or len(digits) > 19:
+                if not _luhn_valid(digits):
                     continue
-                # ponytail: no Luhn yet; grouped digits only reduces timestamp false positives
             hits.append(PiiHit(kind=kind, span=match.span()))
+    hits.extend(_find_context_ssn(text))
+    hits.extend(_find_pem_blocks(text))
     return hits
+
+
+def find_pii(text: str) -> list[PiiHit]:
+    if not text:
+        return []
+    hits = _scan_patterns(text)
+    if not hits:
+        hits = _scan_patterns(_normalize_evasion(text))
+    return _merge_hits(hits)
 
 
 def pii_kinds(text: str) -> list[str]:
@@ -90,6 +159,11 @@ if __name__ == "__main__":
         ("clean", "User prefers dark mode"),
         ("email", "Contact alice@example.com tomorrow"),
         ("ssn", "SSN 123-45-6789 on file"),
+        ("ssn_spaced", "number 123 45 6789"),
+        ("ssn_ctx", "social security 123456789"),
+        ("email_evasion", "reach alice [at] example [dot] com"),
+        ("jwt", "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc"),
+        ("pan", "card 4111111111111111"),
     ]
     for name, text in samples:
         kinds = pii_kinds(text)

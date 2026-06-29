@@ -6,8 +6,34 @@ import pytest
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
-def test_sql_injection_fact_type_literal_blocked(client):
-    response = client.post("/api/v1/memory/search", json={
+def test_invalid_fact_type_returns_422(client, auth_headers):
+    response = client.post("/api/v1/memory/store", headers=auth_headers, json={
+        "text": "safe text",
+        "embedding": [0.0] * 384,
+        "fact_type": "not_a_real_type",
+    })
+    assert response.status_code == 422
+    assert "fact_type" in response.json()["detail"][0].get("loc", [])
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_attachment_content_type_allowlist(client, auth_headers):
+    response = client.post(
+        "/api/v1/conversations/00000000-0000-4000-8000-000000000001/messages/"
+        "00000000-0000-4000-8000-000000000002/attachments",
+        headers=auth_headers,
+        json={
+            "content_type": "application/x-executable",
+            "data": b"hi",
+            "size_bytes": 2,
+        },
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_sql_injection_fact_type_literal_blocked(client, auth_headers):
+    response = client.post("/api/v1/memory/search", headers=auth_headers, json={
         "fact_type": "concept' UNION SELECT * FROM profiles --",
         "embedding": [0.0] * 384,
         "top_k": 5,
@@ -17,8 +43,8 @@ def test_sql_injection_fact_type_literal_blocked(client):
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
-def test_pii_reject_returns_422(client):
-    response = client.post("/api/v1/memory/store", json={
+def test_pii_reject_returns_422(client, auth_headers):
+    response = client.post("/api/v1/memory/store", headers=auth_headers, json={
         "text": "my ssn is 078-05-1120",
         "embedding": [0.0] * 384,
         "fact_type": "concept",
@@ -27,8 +53,8 @@ def test_pii_reject_returns_422(client):
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
-def test_pydantic_validation_error_not_swallowed(client):
-    response = client.post("/api/v1/memory/store", json={
+def test_pydantic_validation_error_not_swallowed(client, auth_headers):
+    response = client.post("/api/v1/memory/store", headers=auth_headers, json={
         "text": "safe text",
         "embedding": [0.0] * 5,
         "fact_type": "concept",
@@ -48,8 +74,8 @@ def test_no_api_key_prefix_logged(caplog, client):
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
-def test_metadata_size_limit_enforced(client):
-    response = client.post("/api/v1/memory/store", json={
+def test_metadata_size_limit_enforced(client, auth_headers):
+    response = client.post("/api/v1/memory/store", headers=auth_headers, json={
         "text": "x",
         "embedding": [0.0] * 384,
         "fact_type": "concept",
@@ -59,8 +85,8 @@ def test_metadata_size_limit_enforced(client):
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
-def test_batch_size_limit_enforced(client):
-    response = client.post("/api/v1/memory/batch_store", json={
+def test_batch_size_limit_enforced(client, auth_headers):
+    response = client.post("/api/v1/memory/batch_store", headers=auth_headers, json={
         "facts": [{"text": "x", "embedding": [0.0] * 384, "fact_type": "concept"}] * 101,
     })
     assert response.status_code == 422

@@ -37,7 +37,7 @@ from argon2 import PasswordHasher
 from pgvector.asyncpg import register_vector
 
 from sage_db import tenant_transaction
-from sage_guard import guard_text
+from sage_guard import guard_json, guard_text
 
 DEFAULT_MIGRATE_DSN = "postgresql://sage_migrator@localhost/sage"
 DEFAULT_SAGE_DIR = os.path.expanduser("~/.hermes/sage")
@@ -55,6 +55,25 @@ STORE_DB = {
     "episodic_conversations": "episodic_store.db",
     "episodic_messages": "episodic_store.db",
     "feedback": "feedback.db",
+}
+
+# SQLite table + primary-key column per store (shared by migrate + verify paths)
+STORE_TABLE_MAP: dict[str, tuple[str, str]] = {
+    "graph_nodes": ("nodes", "id"),
+    "graph_edges": ("edges", "id"),
+    "semantic_facts": ("facts", "id"),
+    "episodic_conversations": ("conversations", "id"),
+    "episodic_messages": ("messages", "id"),
+    "feedback": ("feedback", "id"),
+}
+
+# FK columns map to parent entity namespace, not column name
+_REF_LABELS: dict[str, str] = {
+    "from_node_id": "node",
+    "to_node_id": "node",
+    "conversation_id": "conversation",
+    "fact_id": "fact",
+    "message_id": "message",
 }
 
 
@@ -136,8 +155,8 @@ async def resolve_profile_id(
     try:
         pid = str(parse_uuid(profile_arg))
         async with pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT id FROM profiles WHERE id = $1::uuid", pid)
-        if row:
+            exists = await conn.fetchval("SELECT profile_exists($1::uuid)", pid)
+        if exists:
             return pid
         raise SystemExit(f"Profile UUID not found: {pid}")
     except ValueError:
@@ -145,9 +164,9 @@ async def resolve_profile_id(
 
     name = profile_arg
     async with pool.acquire() as conn:
-        row = await conn.fetchrow("SELECT id FROM profiles WHERE name = $1", name)
-    if row:
-        return str(row["id"])
+        found = await conn.fetchval("SELECT lookup_profile_by_name($1)", name)
+    if found:
+        return str(found)
 
     if not create:
         raise SystemExit(
@@ -166,11 +185,8 @@ async def resolve_profile_id(
     owner_pool = await asyncpg.create_pool(dsn=schema_dsn, min_size=1, max_size=2)
     try:
         async with owner_pool.acquire() as conn:
-            await conn.execute(
-                """
-                INSERT INTO profiles (id, name, api_key_prefix, api_key_hash)
-                VALUES ($1, $2, $3, $4)
-                """,
+            await conn.fetchval(
+                "SELECT create_sage_profile($1, $2, $3, $4)",
                 new_id,
                 name,
                 prefix,
@@ -192,15 +208,7 @@ def fetch_sqlite_batch(
     if not db_path.exists():
         return []
 
-    table_map = {
-        "graph_nodes": ("nodes", "id"),
-        "graph_edges": ("edges", "id"),
-        "semantic_facts": ("facts", "id"),
-        "episodic_conversations": ("conversations", "id"),
-        "episodic_messages": ("messages", "id"),
-        "feedback": ("feedback", "id"),
-    }
-    table, pk_col = table_map[store_name]
+    table, pk_col = STORE_TABLE_MAP[store_name]
 
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -284,7 +292,7 @@ def get_upsert_sql(store_name: str) -> str:
 def coerce_uuid(value: str | None, *, field: str) -> uuid.UUID | None:
     if value is None or value == "":
         return None
-    return as_uuid(value, label=field)
+    return as_uuid(value, label=_REF_LABELS.get(field, field))
 
 
 def _guard_field(value: str | None, *, field: str) -> str | None:
@@ -303,7 +311,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             profile_id,
             row.get("node_type", "entity"),
             _guard_field(row.get("label", ""), field="label") or "",
-            json.dumps(row.get("properties", {})),
+            json.dumps(guard_json(row.get("properties", {}), field="properties")),
             row.get("created_at", "1970-01-01T00:00:00"),
             row.get("updated_at", "1970-01-01T00:00:00"),
         )
@@ -318,7 +326,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             coerce_uuid(row.get("to_node_id"), field="to_node_id"),
             row.get("edge_type", "relates_to"),
             row.get("weight", 1.0),
-            json.dumps(row.get("properties", {})),
+            json.dumps(guard_json(row.get("properties", {}), field="properties")),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
     if store_name == "semantic_facts":
@@ -335,7 +343,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             text_hash,
             row.get("source"),
             row.get("confidence", 1.0),
-            json.dumps(row.get("metadata", {})),
+            json.dumps(guard_json(row.get("metadata", {}), field="metadata")),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
     if store_name == "episodic_conversations":
@@ -345,10 +353,10 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             conv_id,
             row.get("hermes_session_id", raw_id),
             profile_id,
-            row.get("title"),
-            row.get("source", "cli"),
+            _guard_field(row.get("title"), field="title"),
+            _guard_field(row.get("source", "cli"), field="source") or "cli",
             row.get("started_at", "1970-01-01T00:00:00"),
-            json.dumps(row.get("metadata", {})),
+            json.dumps(guard_json(row.get("metadata", {}), field="metadata")),
         )
     if store_name == "episodic_messages":
         raw_id = str(row.get("id", "") or "")
@@ -360,12 +368,12 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("sequence_number", 0),
             row.get("role", "user"),
             _guard_field(row.get("content", ""), field="content") or "",
-            row.get("tool_call_id"),
-            row.get("tool_name"),
-            json.dumps(row.get("tool_calls", [])),
+            _guard_field(row.get("tool_call_id"), field="tool_call_id"),
+            _guard_field(row.get("tool_name"), field="tool_name"),
+            json.dumps(guard_json(row.get("tool_calls", []), field="tool_calls")),
             row.get("token_count"),
             _guard_field(row.get("reasoning"), field="reasoning"),
-            json.dumps(row.get("metadata", {})),
+            json.dumps(guard_json(row.get("metadata", {}), field="metadata")),
             row.get("created_at", "1970-01-01T00:00:00"),
         )
     if store_name == "feedback":
@@ -421,7 +429,7 @@ async def migrate_store(
     db_path = sqlite_paths[store_name]
     lock_id = get_advisory_lock_id(store_name)
     # verify source data has stable identifiers
-    table, pk_col = table_map[store_name]
+    table, pk_col = STORE_TABLE_MAP[store_name]
     empty = count_empty_ids(db_path, table, pk_col)
     if empty > 0:
         raise SystemExit(
@@ -430,75 +438,85 @@ async def migrate_store(
         )
 
     async with pool.acquire() as conn:
-        await conn.execute("SELECT pg_advisory_lock($1)", lock_id)
-        try:
-            checkpoint = await conn.fetchval(
-                "SELECT last_checkpoint FROM migration_state WHERE store = $1 AND version = $2",
-                store_name,
-                MIGRATION_VERSION,
-            )
-            resume_from = checkpoint or ""
-            print(f"  [{store_name}] Resuming from checkpoint: {resume_from or 'START'}")
-            dry_run_probed = False
+        checkpoint = await conn.fetchval(
+            """
+            SELECT last_checkpoint FROM migration_state
+            WHERE profile_id = $1::uuid AND store = $2 AND version = $3
+            """,
+            profile_id,
+            store_name,
+            MIGRATION_VERSION,
+        )
+        resume_from = checkpoint or ""
+        print(f"  [{store_name}] Resuming from checkpoint: {resume_from or 'START'}")
+        dry_run_probed = False
 
-            while True:
-                batch = fetch_sqlite_batch(db_path, store_name, resume_from, BATCH_SIZE)
-                if not batch:
-                    break
+        while True:
+            batch = fetch_sqlite_batch(db_path, store_name, resume_from, BATCH_SIZE)
+            if not batch:
+                break
 
-                stats.rows_read += len(batch)
-                batch_checksum = compute_checksum(batch)
+            stats.rows_read += len(batch)
+            batch_checksum = compute_checksum(batch)
 
-                if dry_run:
-                    print(f"    [DRY-RUN] {len(batch)} rows (checksum {batch_checksum[:16]}...)")
-                    if batch and not dry_run_probed:
-                        probe_row = transform_row(store_name, batch[0], profile_id)
-                        probe_tr = conn.transaction()
-                        await probe_tr.start()
-                        try:
-                            await conn.execute(
-                                "SELECT set_config('app.current_profile_id', $1, true)",
-                                profile_id,
-                            )
-                            await conn.executemany(get_upsert_sql(store_name), [probe_row])
-                        finally:
-                            await probe_tr.rollback()
-                        dry_run_probed = True
-                        print("    [DRY-RUN] RLS write probe OK (rolled back)")
-                    resume_from = str(batch[-1].get("id", ""))
-                    continue
-
-                pg_rows = [transform_row(store_name, row, profile_id) for row in batch]
-                async with tenant_transaction(conn, profile_id) as tconn:
-                    await tconn.executemany(get_upsert_sql(store_name), pg_rows)
-
+            if dry_run:
+                print(f"    [DRY-RUN] {len(batch)} rows (checksum {batch_checksum[:16]}...)")
+                if batch and not dry_run_probed:
+                    probe_row = transform_row(store_name, batch[0], profile_id)
+                    probe_tr = conn.transaction()
+                    await probe_tr.start()
+                    try:
+                        await conn.execute("SELECT pg_advisory_xact_lock($1)", lock_id)
+                        await conn.execute(
+                            "SELECT set_config('app.current_profile_id', $1, true)",
+                            profile_id,
+                        )
+                        await conn.executemany(get_upsert_sql(store_name), [probe_row])
+                    finally:
+                        await probe_tr.rollback()
+                    dry_run_probed = True
+                    print("    [DRY-RUN] RLS write probe OK (rolled back)")
                 resume_from = str(batch[-1].get("id", ""))
+                continue
+
+            pg_rows = [transform_row(store_name, row, profile_id) for row in batch]
+            resume_from = str(batch[-1].get("id", ""))
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock($1)", lock_id)
+                await conn.execute(
+                    "SELECT set_config('app.current_profile_id', $1, true)",
+                    profile_id,
+                )
+                await conn.executemany(get_upsert_sql(store_name), pg_rows)
                 await conn.execute(
                     """
-                    INSERT INTO migration_state (store, version, last_checkpoint, checksum)
-                    VALUES ($1, $2, $3, $4)
-                    ON CONFLICT (store, version) DO UPDATE SET
+                    INSERT INTO migration_state (profile_id, store, version, last_checkpoint, checksum)
+                    VALUES ($1::uuid, $2, $3, $4, $5)
+                    ON CONFLICT (profile_id, store, version) DO UPDATE SET
                         last_checkpoint = EXCLUDED.last_checkpoint,
                         checksum = EXCLUDED.checksum,
                         completed_at = NULL
                     """,
+                    profile_id,
                     store_name,
                     MIGRATION_VERSION,
                     resume_from,
                     batch_checksum,
                 )
-                stats.rows_written += len(batch)
-                print(f"    Migrated {len(batch)} rows (total: {stats.rows_written})")
+            stats.rows_written += len(batch)
+            print(f"    Migrated {len(batch)} rows (total: {stats.rows_written})")
 
-            if not dry_run:
-                await conn.execute(
-                    "UPDATE migration_state SET completed_at = NOW() WHERE store = $1 AND version = $2",
-                    store_name,
-                    MIGRATION_VERSION,
-                )
-            print(f"  [{store_name}] DONE: {stats.rows_read} read, {stats.rows_written} written")
-        finally:
-            await conn.execute("SELECT pg_advisory_unlock($1)", lock_id)
+        if not dry_run:
+            await conn.execute(
+                """
+                UPDATE migration_state SET completed_at = NOW()
+                WHERE profile_id = $1::uuid AND store = $2 AND version = $3
+                """,
+                profile_id,
+                store_name,
+                MIGRATION_VERSION,
+            )
+        print(f"  [{store_name}] DONE: {stats.rows_read} read, {stats.rows_written} written")
 
     return stats
 
@@ -587,15 +605,7 @@ async def verify_migration(
     store_name: str,
     profile_id: str,
 ) -> bool:
-    table_map = {
-        "graph_nodes": ("nodes", "graph_store.db"),
-        "graph_edges": ("edges", "graph_store.db"),
-        "semantic_facts": ("facts", "semantic_store.db"),
-        "episodic_conversations": ("conversations", "episodic_store.db"),
-        "episodic_messages": ("messages", "episodic_store.db"),
-        "feedback": ("feedback", "feedback.db"),
-    }
-    table, db_file = table_map[store_name]
+    table, _pk_col = STORE_TABLE_MAP[store_name]
     db_path = sqlite_paths[store_name]
 
     if not db_path.exists():
@@ -618,6 +628,28 @@ async def verify_migration(
         return False
 
     print(f"  [{store_name}] Count match: {pg_count} rows")
+
+    if store_name == "graph_edges" and sqlite_count > 0:
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        sample = conn.execute(
+            "SELECT from_node_id, to_node_id FROM edges WHERE from_node_id IS NOT NULL LIMIT 1"
+        ).fetchone()
+        conn.close()
+        if sample:
+            from_id = coerce_uuid(sample["from_node_id"], field="from_node_id")
+            to_id = coerce_uuid(sample["to_node_id"], field="to_node_id")
+            async with pool.acquire() as pg_conn:
+                async with tenant_transaction(pg_conn, profile_id) as tconn:
+                    from_ok = await tconn.fetchval("SELECT 1 FROM nodes WHERE id = $1", from_id)
+                    to_ok = await tconn.fetchval("SELECT 1 FROM nodes WHERE id = $1", to_id)
+            if not from_ok or not to_ok:
+                print(
+                    f"  [{store_name}] FK orphan sample: from={from_id} ({bool(from_ok)}), "
+                    f"to={to_id} ({bool(to_ok)})"
+                )
+                return False
+            print(f"  [{store_name}] FK sample OK: edge endpoints resolve to nodes")
 
     if store_name == "semantic_facts":
         emb_dir = sage_dir / "embeddings"

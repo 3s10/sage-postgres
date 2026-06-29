@@ -14,6 +14,7 @@ except ImportError:
     asyncpg = None  # type: ignore[assignment,misc]
 TARGET_MS = int(os.getenv("SAGE_HNSW_TARGET_MS", "50"))
 FACT_COUNT = int(os.getenv("SAGE_HNSW_FACT_COUNT", "100" if not os.getenv("SAGE_HNSW_FULL") else "100000"))
+CI_PROFILE = os.getenv("SAGE_TEST_PROFILE")
 
 
 async def set_profile(conn, profile_id):
@@ -34,12 +35,13 @@ async def test() -> int:
         print(f"  SKIP: cannot connect ({exc})")
         return 1 if gate_skip(f"cannot connect ({exc})") else 0
 
-    profile_id = uuid.uuid4()
+    profile_id = uuid.UUID(CI_PROFILE) if CI_PROFILE else uuid.uuid4()
+    perf_hash_prefix = f"perf_{profile_id}_"
     try:
         async with conn.transaction():
             await set_profile(conn, profile_id)
             for i in range(min(FACT_COUNT, 10)):
-                text_hash = f"perf_{profile_id}_{i}"
+                text_hash = f"{perf_hash_prefix}{i}"
                 fact_id = await conn.fetchval(
                     """
                     INSERT INTO facts (profile_id, fact_type, text, text_hash)
@@ -84,6 +86,14 @@ async def test() -> int:
         print(f"  FAIL: {exc}")
         return 1
     finally:
+        try:
+            await conn.execute(
+                "DELETE FROM facts WHERE profile_id = $1 AND text_hash LIKE $2",
+                profile_id,
+                f"{perf_hash_prefix}%",
+            )
+        except Exception:
+            pass
         await conn.close()
 
 

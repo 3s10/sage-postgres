@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from hermes_ingest import ingest_sessions
-from sage_migrate import as_uuid, compute_checksum, count_empty_ids
+from sage_migrate import as_uuid, coerce_uuid, compute_checksum, count_empty_ids, STORE_TABLE_MAP
 from hermes_ingest import _build_session_metadata
 
 
@@ -38,6 +38,20 @@ def test_as_uuid_rejects_missing_id():
         as_uuid(None, label="session")
     with pytest.raises(ValueError):
         as_uuid("", label="session")
+
+
+def test_coerce_uuid_fk_refs_share_parent_namespace():
+    assert as_uuid("1", label="node") == coerce_uuid("1", field="from_node_id")
+    assert as_uuid("1", label="node") == coerce_uuid("1", field="to_node_id")
+    assert as_uuid("1", label="conversation") == coerce_uuid("1", field="conversation_id")
+    assert as_uuid("1", label="fact") == coerce_uuid("1", field="fact_id")
+
+
+def test_store_table_map_covers_migrate_stores():
+    assert set(STORE_TABLE_MAP) == {
+        "graph_nodes", "graph_edges", "semantic_facts",
+        "episodic_conversations", "episodic_messages", "feedback",
+    }
 
 
 def test_count_empty_ids_counts_null_and_empty(tmp_path):
