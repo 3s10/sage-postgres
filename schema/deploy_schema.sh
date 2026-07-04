@@ -19,6 +19,7 @@ FILES=(
     05_feedback.sql
     06_migration_state.sql
     07_roles.sql
+    08_retention.sql
 )
 
 echo "=== SAGE Schema Deployment ==="

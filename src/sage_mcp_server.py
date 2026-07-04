@@ -34,6 +34,7 @@ import math
 import os
 import time
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Annotated
@@ -77,6 +78,11 @@ if SAGE_WORKERS > 1 and not os.getenv("SAGE_RATE_LIMIT_BACKEND"):
         "Set SAGE_WORKERS=1 or configure a shared rate-limit backend."
     )
 SAGE_RATE_LIMIT_RPM = _env_int("SAGE_RATE_LIMIT_RPM", 1000)
+# Max *failed* auth attempts per source IP per minute. Checked before the Argon2
+# verify to bound password-hashing CPU under a bad-token flood, but only failures
+# count — so legitimate clients (which succeed) are never throttled by it and the
+# per-profile throughput limit above is unaffected (Fable review M-1).
+SAGE_AUTH_FAILURE_LIMIT = _env_int("SAGE_AUTH_FAILURE_LIMIT", 50)
 SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
 SAGE_ENV = os.getenv("SAGE_ENV", "development")
 if SAGE_ENV not in {"development", "staging", "production"}:
@@ -130,6 +136,10 @@ class SearchRequest(BaseModel):
     )]
     top_k: Annotated[int, Field(default=5, ge=1, le=50)]
     fact_type: Annotated[FactType | None, Field(default=None)]
+    # Optional: scope /memory/context recent-messages to one conversation.
+    # When omitted, context returns the profile's most recent messages globally
+    # (backward-compatible). /memory/search ignores this field. (Fable review M-4)
+    conversation_id: Annotated[str | None, Field(default=None)]
 
     @field_validator("embedding")
     @classmethod
@@ -298,6 +308,14 @@ def _similarity_score(distance: float) -> float:
     return max(0.0, 1.0 - distance)
 
 
+async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
+    """Raise hnsw.ef_search for this transaction so recall holds when top_k
+    approaches or exceeds the pgvector default (40). Transaction-local so it
+    never leaks onto a pooled connection (Fable review M-3)."""
+    ef_search = max(top_k * 2, 40)
+    await conn.execute("SELECT set_config('hnsw.ef_search', $1, true)", str(ef_search))
+
+
 def _search_hit(row: asyncpg.Record) -> dict:
     dist = float(row["distance"])
     return {
@@ -360,6 +378,11 @@ async def authenticate(request: Request) -> str:
     if not auth.startswith("Bearer "):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token")
 
+    # Fast-reject before the (expensive) Argon2 verify if this IP has flooded
+    # failed attempts — bounds password-hashing CPU without penalizing legit
+    # clients, which never fail and so never enter this window (M-1).
+    await check_auth_failures(request)
+
     token = auth[7:].strip()
     try:
         return await verify_bearer_token(
@@ -368,30 +391,83 @@ async def authenticate(request: Request) -> str:
             prefix_len=API_KEY_PREFIX_LEN,
         )
     except AuthenticationError:
+        await _record_auth_failure(request)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
-# ── Rate Limiting (in-memory, per-profile with TTL eviction) ─────────────────
+# ── Rate Limiting (in-memory, per-key with TTL eviction) ─────────────────────
+# NOTE: state is per-process. SAGE_WORKERS>1 without SAGE_RATE_LIMIT_BACKEND is
+# rejected at startup (see config block); for multi-replica deployments back this
+# with Redis/Postgres for a shared limit (Fable review M-2).
 
-_rate_limit_windows: dict[str, list[float]] = {}
+_rate_limit_windows: dict[str, deque[float]] = {}
 _rate_limit_lock = asyncio.Lock()
+_STALE_SWEEP_INTERVAL = 256  # sweep idle keys every N admits, not every request
+_admit_counter = 0
+
+
+def _expire(window: deque[float], now: float) -> None:
+    """Drop timestamps older than the 60s window. O(k) in expired entries."""
+    cutoff = now - 60.0
+    while window and window[0] < cutoff:
+        window.popleft()  # O(1) vs list.pop(0) O(n)
+
+
+def _maybe_sweep(now: float) -> None:
+    """Amortized eviction of idle keys — runs every _STALE_SWEEP_INTERVAL admits,
+    not on every request. Caller must hold _rate_limit_lock."""
+    global _admit_counter
+    _admit_counter += 1
+    if _admit_counter % _STALE_SWEEP_INTERVAL == 0:
+        stale_cutoff = now - 600.0
+        for k in [k for k, w in _rate_limit_windows.items() if not w or w[-1] < stale_cutoff]:
+            del _rate_limit_windows[k]
+
+
+async def _check_limit(key: str, limit: int, *, detail: str) -> None:
+    """O(1) sliding-window admit for `key`. Raises HTTPException(429) if exceeded."""
+    now = time.time()
+    async with _rate_limit_lock:
+        window = _rate_limit_windows.setdefault(key, deque())
+        _expire(window, now)
+        if len(window) >= limit:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
+        window.append(now)
+        _maybe_sweep(now)
 
 
 async def check_rate_limit(profile_id: str) -> None:
-    """Check per-profile rate limit. Raises HTTPException(429) if exceeded."""
+    """Per-profile rate limit (post-auth). Raises HTTPException(429) if exceeded."""
+    await _check_limit(f"pid:{profile_id}", SAGE_RATE_LIMIT_RPM, detail="Rate limit exceeded")
+
+
+async def check_auth_failures(request: Request) -> None:
+    """Fast-reject BEFORE the Argon2 verify when a source IP has too many recent
+    *failed* auth attempts, bounding password-hashing CPU under a bad-token flood.
+    Read-only: successful requests never touch this window, so legitimate
+    throughput is unaffected (Fable review M-1)."""
+    ip = request.client.host if request.client else "unknown"
     now = time.time()
     async with _rate_limit_lock:
-        window = _rate_limit_windows.setdefault(profile_id, [])
-        cutoff = now - 60.0
-        while window and window[0] < cutoff:
-            window.pop(0)
-        if len(window) >= SAGE_RATE_LIMIT_RPM:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
+        window = _rate_limit_windows.get(f"authfail:{ip}")
+        if window is not None:
+            _expire(window, now)
+        if window and len(window) >= SAGE_AUTH_FAILURE_LIMIT:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed authentication attempts",
+            )
+
+
+async def _record_auth_failure(request: Request) -> None:
+    """Record one failed auth for the source IP (60s window)."""
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    async with _rate_limit_lock:
+        window = _rate_limit_windows.setdefault(f"authfail:{ip}", deque())
+        _expire(window, now)
         window.append(now)
-        stale_cutoff = now - 600.0
-        for pid in list(_rate_limit_windows.keys()):
-            if _rate_limit_windows[pid] and _rate_limit_windows[pid][-1] < stale_cutoff:
-                del _rate_limit_windows[pid]
+        _maybe_sweep(now)
 
 
 # ── FastAPI Lifespan ───────────────────────────────────────────────────────
@@ -505,6 +581,7 @@ async def memory_search(request: Request, req: SearchRequest):
             detail="embedding required (384-dim vector)",
         )
     async with db_transaction(profile_id) as conn:
+        await _tune_hnsw_ef_search(conn, req.top_k)
         params: list = [req.embedding]
         query = (
             "SELECT f.id, f.text, fe.embedding <=> $1 AS distance,\n"
@@ -716,7 +793,14 @@ async def memory_context(request: Request, req: SearchRequest):
             detail="embedding required (384-dim vector)",
         )
 
+    conversation_uuid = (
+        parse_uuid(req.conversation_id, field="conversation_id")
+        if req.conversation_id is not None
+        else None
+    )
+
     async with db_transaction(profile_id) as conn:
+        await _tune_hnsw_ef_search(conn, req.top_k)
         fact_rows = await conn.fetch(
             """
             SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
@@ -729,19 +813,34 @@ async def memory_context(request: Request, req: SearchRequest):
             req.embedding, req.top_k,
         )
 
-        # Recent messages (last 20)
-        msg_rows = await conn.fetch(
-            """
-            SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
-                   c.hermes_session_id
-            FROM messages m
-            JOIN conversations c ON m.conversation_id = c.id
-            WHERE m.profile_id = $1
-            ORDER BY m.created_at DESC
-            LIMIT 20
-            """,
-            profile_id,
-        )
+        # Recent messages (last 20). Scoped to one conversation when the caller
+        # supplies conversation_id; otherwise the profile's global recency (M-4).
+        if conversation_uuid is not None:
+            msg_rows = await conn.fetch(
+                """
+                SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
+                       c.hermes_session_id
+                FROM messages m
+                JOIN conversations c ON m.conversation_id = c.id
+                WHERE m.profile_id = $1 AND m.conversation_id = $2
+                ORDER BY m.created_at DESC
+                LIMIT 20
+                """,
+                profile_id, conversation_uuid,
+            )
+        else:
+            msg_rows = await conn.fetch(
+                """
+                SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
+                       c.hermes_session_id
+                FROM messages m
+                JOIN conversations c ON m.conversation_id = c.id
+                WHERE m.profile_id = $1
+                ORDER BY m.created_at DESC
+                LIMIT 20
+                """,
+                profile_id,
+            )
 
     return {
         "facts": [

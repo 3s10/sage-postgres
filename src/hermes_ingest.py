@@ -328,21 +328,32 @@ async def _insert_facts_batch(conn: asyncpg.Connection, batch: list[dict], model
           r["source"], r["confidence"], r["metadata"]) for r in batch],
     )
 
-    for r in batch:
-        await conn.execute(
-            """
-            INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (fact_id, profile_id) DO UPDATE SET
-                embedding = EXCLUDED.embedding,
-                model_version = EXCLUDED.model_version,
-                updated_at = NOW()
-            """,
-            r["id"],
-            r["profile_id"],
-            r["embedding"],
-            model_version,
-        )
+    # Resolve the surviving fact id per row. On a text_hash conflict the upsert
+    # keeps the pre-existing fact id, so the batch's freshly generated r["id"] may
+    # not exist in `facts`; using it for the embedding FK would violate
+    # (fact_id, profile_id) REFERENCES facts(id, profile_id) and abort the whole
+    # batch, breaking idempotent re-ingest (Fable review H-1).
+    profile_id = batch[0]["profile_id"]
+    hashes = [r["text_hash"] for r in batch]
+    id_rows = await conn.fetch(
+        "SELECT id, text_hash FROM facts "
+        "WHERE profile_id = $1 AND text_hash = ANY($2::text[])",
+        profile_id, hashes,
+    )
+    id_by_hash = {r["text_hash"]: r["id"] for r in id_rows}
+
+    await conn.executemany(
+        """
+        INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (fact_id, profile_id) DO UPDATE SET
+            embedding = EXCLUDED.embedding,
+            model_version = EXCLUDED.model_version,
+            updated_at = NOW()
+        """,
+        [(id_by_hash[r["text_hash"]], r["profile_id"], r["embedding"], model_version)
+         for r in batch],
+    )
 
 
 async def verify_ingestion(sqlite_path: str, conn: asyncpg.Connection, profile_id: str) -> bool:
