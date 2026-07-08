@@ -7,7 +7,7 @@ import sys
 
 from helpers import DSN, gate_skip
 
-REQUIRED_EXTENSIONS = ["pgvector"]
+REQUIRED_EXTENSIONS = ["vector"]
 REQUIRED_TABLES = [
     "profiles", "nodes", "edges", "facts", "fact_embeddings_384",
     "conversations", "messages", "message_attachments", "feedback", "migration_state",
@@ -41,8 +41,11 @@ async def verify_schema() -> bool:
             print(f"  [OK] Extension: {ext}")
 
         for table in REQUIRED_TABLES:
+            # to_regclass, not information_schema.tables: the latter is
+            # privilege-filtered, and sage_app intentionally has no grants
+            # on profiles (07_roles.sql)
             ok = await conn.fetchval(
-                "SELECT 1 FROM information_schema.tables WHERE table_name = $1", table
+                "SELECT to_regclass('public.' || $1) IS NOT NULL", table
             )
             assert ok, f"Table {table} missing"
             print(f"  [OK] Table: {table}")
@@ -65,11 +68,13 @@ async def verify_schema() -> bool:
             )
             print(f"  [OK] FORCE RLS: {table}")
 
+        # pg_attribute, not information_schema.columns: privilege-filtered view
+        # hides columns of tables sage_app has no grants on
         ok = await conn.fetchval(
             """
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'migration_state'
-              AND column_name = 'profile_id'
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid = to_regclass('public.migration_state')
+              AND attname = 'profile_id' AND NOT attisdropped
             """
         )
         assert ok, "migration_state.profile_id missing (per-profile checkpoints)"

@@ -53,11 +53,12 @@ async def test() -> int:
                     f"perf_test_{i}",
                     text_hash,
                 )
-                emb = [0.01 * ((i + j) % 17) for j in range(384)]
+                # asyncpg has no codec for pgvector; bind as text literal
+                emb = "[" + ",".join(str(0.01 * ((i + j) % 17)) for j in range(384)) + "]"
                 await conn.execute(
                     """
                     INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
-                    VALUES ($1, $2, $3, 'test')
+                    VALUES ($1, $2, $3::vector, 'test')
                     ON CONFLICT (fact_id, profile_id) DO NOTHING
                     """,
                     fact_id,
@@ -70,10 +71,10 @@ async def test() -> int:
                 """
                 SELECT f.id FROM facts f
                 JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
-                ORDER BY fe.embedding <=> $1
+                ORDER BY fe.embedding <=> $1::vector
                 LIMIT 5
                 """,
-                [0.0] * 384,
+                "[" + ",".join(["0.0"] * 384) + "]",
             )
             elapsed_ms = (time.perf_counter() - t0) * 1000
 

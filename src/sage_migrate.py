@@ -29,6 +29,7 @@ import sqlite3
 import sys
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import asyncpg
@@ -301,6 +302,22 @@ def _guard_field(value: str | None, *, field: str) -> str | None:
     return guard_text(str(value), field=field)
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _parse_ts(value: object) -> datetime:
+    """SQLite stores timestamps as ISO text; asyncpg needs datetime objects."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return _EPOCH
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return _EPOCH
+
+
 def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
     if store_name == "graph_nodes":
         sqlite_id = str(row.get("id", "") or "")
@@ -312,8 +329,8 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("node_type", "entity"),
             _guard_field(row.get("label", ""), field="label") or "",
             json.dumps(guard_json(row.get("properties", {}), field="properties")),
-            row.get("created_at", "1970-01-01T00:00:00"),
-            row.get("updated_at", "1970-01-01T00:00:00"),
+            _parse_ts(row.get("created_at")),
+            _parse_ts(row.get("updated_at")),
         )
     if store_name == "graph_edges":
         sqlite_id = str(row.get("id", "") or "")
@@ -327,7 +344,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("edge_type", "relates_to"),
             row.get("weight", 1.0),
             json.dumps(guard_json(row.get("properties", {}), field="properties")),
-            row.get("created_at", "1970-01-01T00:00:00"),
+            _parse_ts(row.get("created_at")),
         )
     if store_name == "semantic_facts":
         text = _guard_field(row.get("text", ""), field="text") or ""
@@ -344,7 +361,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("source"),
             row.get("confidence", 1.0),
             json.dumps(guard_json(row.get("metadata", {}), field="metadata")),
-            row.get("created_at", "1970-01-01T00:00:00"),
+            _parse_ts(row.get("created_at")),
         )
     if store_name == "episodic_conversations":
         raw_id = str(row.get("id", "") or "")
@@ -355,7 +372,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             profile_id,
             _guard_field(row.get("title"), field="title"),
             _guard_field(row.get("source", "cli"), field="source") or "cli",
-            row.get("started_at", "1970-01-01T00:00:00"),
+            _parse_ts(row.get("started_at")),
             json.dumps(guard_json(row.get("metadata", {}), field="metadata")),
         )
     if store_name == "episodic_messages":
@@ -374,7 +391,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             row.get("token_count"),
             _guard_field(row.get("reasoning"), field="reasoning"),
             json.dumps(guard_json(row.get("metadata", {}), field="metadata")),
-            row.get("created_at", "1970-01-01T00:00:00"),
+            _parse_ts(row.get("created_at")),
         )
     if store_name == "feedback":
         raw_id = str(row.get("id", "") or "")
@@ -390,7 +407,7 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
             _guard_field(row.get("actual_result"), field="actual_result"),
             row.get("rating"),
             _guard_field(row.get("notes"), field="notes"),
-            row.get("created_at", "1970-01-01T00:00:00"),
+            _parse_ts(row.get("created_at")),
         )
     raise ValueError(f"Unknown store: {store_name}")
 
@@ -472,10 +489,15 @@ async def migrate_store(
                             profile_id,
                         )
                         await conn.executemany(get_upsert_sql(store_name), [probe_row])
+                        print("    [DRY-RUN] RLS write probe OK (rolled back)")
+                    except asyncpg.ForeignKeyViolationError:
+                        # Parent rows from earlier stores are never committed in
+                        # dry-run, so FK misses are expected. Reaching constraint
+                        # checks proves privileges + RLS WITH CHECK passed.
+                        print("    [DRY-RUN] RLS write probe OK (FK parent absent in dry-run)")
                     finally:
                         await probe_tr.rollback()
                     dry_run_probed = True
-                    print("    [DRY-RUN] RLS write probe OK (rolled back)")
                 resume_from = str(batch[-1].get("id", ""))
                 continue
 

@@ -10,6 +10,7 @@ OUT = Path(__file__).parent / "ci_sage"
 
 def _db(name: str) -> sqlite3.Connection:
     path = OUT / name
+    path.unlink(missing_ok=True)  # rebuild from scratch so re-runs don't collide
     conn = sqlite3.connect(path)
     return conn
 

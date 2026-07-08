@@ -1,7 +1,7 @@
 -- 02_graph.sql
 -- Graph store: nodes and edges with RLS.
 
-CREATE TABLE nodes (
+CREATE TABLE IF NOT EXISTS nodes (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     source_id TEXT,                      -- original SQLite ID for idempotent migration
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -14,7 +14,7 @@ CREATE TABLE nodes (
     UNIQUE(source_id, profile_id)
 );
 
-CREATE TABLE edges (
+CREATE TABLE IF NOT EXISTS edges (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     source_id TEXT,                      -- original SQLite ID
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -35,18 +35,20 @@ ALTER TABLE nodes FORCE ROW LEVEL SECURITY;
 ALTER TABLE edges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE edges FORCE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS nodes_rls ON nodes;
 CREATE POLICY nodes_rls ON nodes FOR ALL
     USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
+DROP POLICY IF EXISTS edges_rls ON edges;
 CREATE POLICY edges_rls ON edges FOR ALL
     USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
-CREATE INDEX idx_nodes_profile ON nodes(profile_id);
-CREATE INDEX idx_nodes_type ON nodes(profile_id, node_type);
-CREATE INDEX idx_nodes_source ON nodes(source_id, profile_id);
-CREATE INDEX idx_edges_from ON edges(from_node_id);
-CREATE INDEX idx_edges_to ON edges(to_node_id);
-CREATE INDEX idx_edges_profile ON edges(profile_id);
-CREATE INDEX idx_edges_source ON edges(source_id, profile_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_profile ON nodes(profile_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_type ON nodes(profile_id, node_type);
+CREATE INDEX IF NOT EXISTS idx_nodes_source ON nodes(source_id, profile_id);
+CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_node_id);
+CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_node_id);
+CREATE INDEX IF NOT EXISTS idx_edges_profile ON edges(profile_id);
+CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id, profile_id);

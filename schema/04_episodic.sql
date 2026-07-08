@@ -1,7 +1,7 @@
 -- 04_episodic.sql
 -- Episodic store: conversations, messages, attachments with RLS.
 
-CREATE TABLE conversations (
+CREATE TABLE IF NOT EXISTS conversations (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     hermes_session_id TEXT,              -- maps to Hermes sessions.id
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -16,7 +16,7 @@ CREATE TABLE conversations (
     UNIQUE(hermes_session_id, profile_id)
 );
 
-CREATE TABLE messages (
+CREATE TABLE IF NOT EXISTS messages (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     conversation_id UUID NOT NULL,
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -37,7 +37,7 @@ CREATE TABLE messages (
     UNIQUE(conversation_id, sequence_number)
 );
 
-CREATE TABLE message_attachments (
+CREATE TABLE IF NOT EXISTS message_attachments (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     message_id UUID NOT NULL,
     profile_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -59,23 +59,26 @@ ALTER TABLE messages FORCE ROW LEVEL SECURITY;
 ALTER TABLE message_attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE message_attachments FORCE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS conversations_rls ON conversations;
 CREATE POLICY conversations_rls ON conversations FOR ALL
     USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
+DROP POLICY IF EXISTS messages_rls ON messages;
 CREATE POLICY messages_rls ON messages FOR ALL
     USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
+DROP POLICY IF EXISTS message_attachments_rls ON message_attachments;
 CREATE POLICY message_attachments_rls ON message_attachments FOR ALL
     USING (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID)
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 
-CREATE INDEX idx_conversations_profile ON conversations(profile_id);
-CREATE INDEX idx_conversations_hermes ON conversations(hermes_session_id);
-CREATE INDEX idx_conversations_started ON conversations(profile_id, started_at);
-CREATE INDEX idx_messages_conversation ON messages(conversation_id);
-CREATE INDEX idx_messages_sequence ON messages(conversation_id, sequence_number);
-CREATE INDEX idx_messages_timestamp ON messages(conversation_id, created_at);
-CREATE INDEX idx_attachments_message ON message_attachments(message_id);
-CREATE INDEX idx_attachments_sha256 ON message_attachments(sha256);
+CREATE INDEX IF NOT EXISTS idx_conversations_profile ON conversations(profile_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_hermes ON conversations(hermes_session_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_started ON conversations(profile_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_messages_sequence ON messages(conversation_id, sequence_number);
+CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON message_attachments(sha256);

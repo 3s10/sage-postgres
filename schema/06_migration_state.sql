@@ -1,7 +1,7 @@
 -- 06_migration_state.sql
 -- Resumable migration checkpoint tracking. Per-profile; migrator write-only.
 
-CREATE TABLE migration_state (
+CREATE TABLE IF NOT EXISTS migration_state (
     profile_id UUID NOT NULL,
     store TEXT NOT NULL,
     version TEXT NOT NULL,
