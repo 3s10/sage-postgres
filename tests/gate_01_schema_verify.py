@@ -41,8 +41,11 @@ async def verify_schema() -> bool:
             print(f"  [OK] Extension: {ext}")
 
         for table in REQUIRED_TABLES:
+            # pg_tables is not privilege-filtered; information_schema hides tables
+            # sage_app has no grants on (profiles, migration_state — by design)
             ok = await conn.fetchval(
-                "SELECT 1 FROM information_schema.tables WHERE table_name = $1", table
+                "SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public' AND tablename = $1",
+                table,
             )
             assert ok, f"Table {table} missing"
             print(f"  [OK] Table: {table}")
@@ -67,9 +70,11 @@ async def verify_schema() -> bool:
 
         ok = await conn.fetchval(
             """
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'migration_state'
-              AND column_name = 'profile_id'
+            SELECT 1 FROM pg_attribute a
+            JOIN pg_class c ON a.attrelid = c.oid
+            JOIN pg_namespace n ON c.relnamespace = n.oid
+            WHERE n.nspname = 'public' AND c.relname = 'migration_state'
+              AND a.attname = 'profile_id' AND NOT a.attisdropped
             """
         )
         assert ok, "migration_state.profile_id missing (per-profile checkpoints)"
