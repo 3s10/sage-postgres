@@ -56,10 +56,15 @@ def main() -> int:
                 skipped.append(num)
             continue
         print(f"\n{'=' * 60}\nRunning Gate {num}: {script}\n{'=' * 60}")
+        env = os.environ.copy()
+        # Ensure venv Python binaries are discoverable by shell gates
+        venv_bin = Path(sys.executable).parent
+        if str(venv_bin) not in env.get("PATH", "").split(":"):
+            env["PATH"] = f"{venv_bin}:{env.get('PATH', '')}"
         result = subprocess.run(
             [runner, str(path)],
             cwd=TESTS,
-            env=os.environ.copy(),
+            env=env,
             capture_output=True,
             text=True,
         )
