@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Iterator
 
 import asyncpg
-from sentence_transformers import SentenceTransformer
 
 from sage_db import tenant_transaction
 from sage_guard import guard_json, guard_text
@@ -84,6 +83,8 @@ def backup_sqlite(source_path: str, backup_path: str) -> None:
 
 class EmbeddingGenerator:
     def __init__(self, model_name: str = EMBEDDING_MODEL):
+        from sentence_transformers import SentenceTransformer  # lazy: heavy optional dependency
+
         self.model = SentenceTransformer(model_name)
         self.model_version = model_name
 
