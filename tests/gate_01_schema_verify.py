@@ -7,7 +7,7 @@ import sys
 
 from helpers import DSN, gate_skip
 
-REQUIRED_EXTENSIONS = ["pgvector"]
+REQUIRED_EXTENSIONS = ["vector"]  # pgvector's extension is named "vector"
 REQUIRED_TABLES = [
     "profiles", "nodes", "edges", "facts", "fact_embeddings_384",
     "conversations", "messages", "message_attachments", "feedback", "migration_state",
