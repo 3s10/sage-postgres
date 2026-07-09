@@ -7,6 +7,11 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 
 _ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16)
 
+# Fixed decoy hash verified on a prefix miss so a missing prefix costs the same
+# Argon2 work as a wrong secret — removes the timing oracle that reveals whether
+# a profile with a given prefix exists (Fable review M-1).
+_DECOY_HASH = _ph.hash("sage-decoy-secret-do-not-use")
+
 
 class AuthenticationError(Exception):
     """Invalid or missing API key."""
@@ -29,6 +34,12 @@ async def verify_bearer_token(
             prefix,
         )
     if row is None:
+        # Constant-workload path: run a verify against the decoy so a prefix miss
+        # takes comparable time to a wrong secret (no prefix-existence timing oracle).
+        try:
+            _ph.verify(_DECOY_HASH, token)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            pass
         raise AuthenticationError("invalid api key")
 
     stored_hash = row["api_key_hash"]
