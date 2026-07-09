@@ -1,4 +1,5 @@
 """Security tests for sage_mcp_server."""
+import base64
 import os
 
 import asyncpg
@@ -32,7 +33,7 @@ def test_attachment_content_type_allowlist(client, auth_headers):
         headers=auth_headers,
         json={
             "content_type": "application/x-executable",
-            "data": b"hi",
+            "data": base64.b64encode(b"hi").decode(),
             "size_bytes": 2,
         },
     )
@@ -101,19 +102,29 @@ def test_batch_size_limit_enforced(client, auth_headers):
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
-def test_db_error_does_not_leak_sql(client):
-    from unittest.mock import AsyncMock
+def test_db_error_does_not_leak_sql(client, auth_headers):
+    from unittest.mock import AsyncMock, patch
     import sage_mcp_server
 
+    bad_conn = AsyncMock()
+    bad_conn.transaction.return_value = AsyncMock()
+    bad_conn.fetch.side_effect = asyncpg.PostgresError("SELECT * FROM secrets")
+
     bad_pool = AsyncMock()
-    bad_pool.acquire.side_effect = asyncpg.PostgresError("SELECT * FROM secrets")
+    bad_pool.acquire.return_value.__aenter__.return_value = bad_conn
+
     old_pool = sage_mcp_server._pool
     sage_mcp_server._pool = bad_pool
     try:
-        response = client.post("/api/v1/memory/search", json={
-            "embedding": [0.0] * 384,
-            "top_k": 5,
-        })
+        with patch(
+            "sage_mcp_server.verify_bearer_token",
+            new=AsyncMock(return_value="00000000-0000-4000-8000-000000000099"),
+        ):
+            response = client.post(
+                "/api/v1/memory/search",
+                headers=auth_headers,
+                json={"embedding": [0.0] * 384, "top_k": 5},
+            )
         assert response.status_code == 503
         assert "SELECT" not in response.text
         assert "secrets" not in response.text
