@@ -1,8 +1,16 @@
+"""Security tests for sage_mcp_server."""
 import os
 
-"""Security tests for sage_mcp_server."""
 import asyncpg
 import pytest
+
+from sage_mcp_server import ALLOWED_ATTACHMENT_TYPES
+
+
+def test_binary_attachment_types_not_allowed():
+    """Adversarial review H3: text-like MIME only until scanning exists."""
+    assert "image/png" not in ALLOWED_ATTACHMENT_TYPES
+    assert "application/pdf" not in ALLOWED_ATTACHMENT_TYPES
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")

@@ -17,10 +17,12 @@ REQUIRED_INDEXES = [
     "idx_messages_sequence",
     "idx_profiles_api_key_prefix",
 ]
-RLS_TABLES = [
-    "profiles", "nodes", "edges", "facts", "fact_embeddings_384",
+# FORCE RLS on tenant data; profiles is ENABLE-only (provisioning bypass).
+RLS_FORCE_TABLES = [
+    "nodes", "edges", "facts", "fact_embeddings_384",
     "conversations", "messages", "message_attachments", "feedback",
 ]
+RLS_ENABLE_ONLY_TABLES = ["profiles"]
 
 
 async def verify_schema() -> bool:
@@ -55,7 +57,7 @@ async def verify_schema() -> bool:
             assert ok, f"Index {idx} missing"
             print(f"  [OK] Index: {idx}")
 
-        for table in RLS_TABLES:
+        for table in RLS_FORCE_TABLES:
             row = await conn.fetchrow(
                 """
                 SELECT relrowsecurity, relforcerowsecurity
@@ -63,10 +65,18 @@ async def verify_schema() -> bool:
                 """,
                 table,
             )
-            assert row and row["relrowsecurity"], (
+            assert row and row["relrowsecurity"] and row["relforcerowsecurity"], (
                 f"FORCE RLS not enabled on {table}"
             )
             print(f"  [OK] FORCE RLS: {table}")
+
+        for table in RLS_ENABLE_ONLY_TABLES:
+            row = await conn.fetchrow(
+                "SELECT relrowsecurity FROM pg_class WHERE relname = $1",
+                table,
+            )
+            assert row and row["relrowsecurity"], f"RLS not enabled on {table}"
+            print(f"  [OK] RLS enabled: {table}")
 
         # pg_attribute, not information_schema.columns: privilege-filtered view
         # hides columns of tables sage_app has no grants on

@@ -42,14 +42,18 @@ async def verify_bearer_token(
             pass
         raise AuthenticationError("invalid api key")
 
+    profile_id = str(row["profile_id"])
     stored_hash = row["api_key_hash"]
+    del row
     try:
         _ph.verify(stored_hash, token)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         raise AuthenticationError("invalid api key") from None
+    finally:
+        del stored_hash
     # ponytail: hash still crosses boundary until pg_argon2 or sidecar auth exists (T2 ceiling)
 
-    return str(row["profile_id"])
+    return profile_id
 
 
 if __name__ == "__main__":

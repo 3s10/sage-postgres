@@ -74,10 +74,10 @@ SAGE_DSN = _require_dsn()
 SAGE_HOST = os.getenv("SAGE_HOST", "127.0.0.1")
 SAGE_PORT = _env_int("SAGE_PORT", 8744)
 SAGE_WORKERS = _env_int("SAGE_WORKERS", 1)
-if SAGE_WORKERS > 1 and not os.getenv("SAGE_RATE_LIMIT_BACKEND"):
+if SAGE_WORKERS > 1:
     raise SystemExit(
-        "In-memory rate limiting is unsafe with SAGE_WORKERS > 1. "
-        "Set SAGE_WORKERS=1 or configure a shared rate-limit backend."
+        "SAGE_WORKERS > 1 is not supported until a shared rate-limit backend exists. "
+        "Use SAGE_WORKERS=1 (default)."
     )
 SAGE_RATE_LIMIT_RPM = _env_int("SAGE_RATE_LIMIT_RPM", 1000)
 # Max *failed* auth attempts per source IP per minute. Checked before the Argon2
@@ -97,16 +97,13 @@ API_KEY_PREFIX_LEN = 16
 MAX_METADATA_SIZE = 65536  # bytes
 MAX_BATCH_SIZE = 100
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
+# Text-like only until async malware scanning exists (adversarial review H3).
 ALLOWED_ATTACHMENT_TYPES = frozenset({
     "text/plain",
     "text/markdown",
     "text/csv",
     "application/json",
     "application/xml",
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "application/pdf",
 })
 
 # Logging setup
@@ -199,14 +196,29 @@ class CreateConversationRequest(BaseModel):
         return v
 
 
+class ToolFunctionCall(BaseModel):
+    """OpenAI-style function payload inside a tool call."""
+
+    name: Annotated[str, Field(..., max_length=128)]
+    arguments: Annotated[str, Field(default="{}", max_length=65536)]
+
+
+class ToolCall(BaseModel):
+    """Structured tool call entry on assistant messages."""
+
+    id: Annotated[str, Field(..., max_length=128)]
+    type: Annotated[str, Field(default="function", pattern=r"^function$")]
+    function: ToolFunctionCall
+
+
 class AppendMessageRequest(BaseModel):
     """Append a message to an existing conversation."""
 
     role: Annotated[str, Field(..., pattern=r"^(user|assistant|system|tool)$")]
     content: Annotated[str | None, Field(default=None, max_length=1048576)]
-    tool_call_id: Annotated[str | None, Field(default=None)]
-    tool_name: Annotated[str | None, Field(default=None)]
-    tool_calls: Annotated[list[dict] | None, Field(default=None)]
+    tool_call_id: Annotated[str | None, Field(default=None, max_length=128)]
+    tool_name: Annotated[str | None, Field(default=None, max_length=128)]
+    tool_calls: Annotated[list[ToolCall] | None, Field(default=None, max_length=50)]
     token_count: Annotated[int | None, Field(default=None, ge=0)]
     reasoning: Annotated[str | None, Field(default=None)]
     metadata: Annotated[dict, Field(default_factory=dict)]
@@ -1003,7 +1015,14 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
     reasoning = guard_sensitive_text(req.reasoning, field="reasoning")
     tool_call_id = guard_sensitive_text(req.tool_call_id, field="tool_call_id")
     tool_name = guard_sensitive_text(req.tool_name, field="tool_name")
-    tool_calls = guard_sensitive_json(req.tool_calls, field="tool_calls") if req.tool_calls else None
+    tool_calls = (
+        guard_sensitive_json(
+            [tc.model_dump() for tc in req.tool_calls],
+            field="tool_calls",
+        )
+        if req.tool_calls
+        else None
+    )
     metadata = guard_sensitive_json(req.metadata, field="metadata")
 
     async with db_transaction(profile_id) as conn:

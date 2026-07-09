@@ -44,3 +44,13 @@ def test_clean_agent_memory_not_flagged():
         "Version 2.0.0 shipped with HNSW index",
     ):
         assert not find_pii(text)
+
+
+def test_redact_evasion_obfuscated_email():
+    out, kinds = apply_policy(
+        "email me at bob (at) corp (dot) com thanks",
+        PiiPolicy.REDACT,
+    )
+    assert kinds == ["email"]
+    assert "[REDACTED-EMAIL]" in out
+    assert "bob" not in out and "corp" not in out

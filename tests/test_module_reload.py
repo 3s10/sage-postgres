@@ -27,9 +27,8 @@ def test_invalid_env_int_exits(monkeypatch):
         importlib.reload(sage_mcp_server)
 
 
-def test_multi_worker_without_backend_exits(monkeypatch):
+def test_multi_worker_exits(monkeypatch):
     monkeypatch.setenv("SAGE_WORKERS", "2")
-    monkeypatch.delenv("SAGE_RATE_LIMIT_BACKEND", raising=False)
     with pytest.raises(SystemExit):
         importlib.reload(sage_mcp_server)
 
