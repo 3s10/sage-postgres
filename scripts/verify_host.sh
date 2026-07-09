@@ -184,6 +184,7 @@ if [ "$FULL" -eq 1 ]; then
 
     section "8. Tenant boundary lint"
     "$SAGE_REPO/.venv/bin/python" "$SAGE_REPO/scripts/lint_tenant_boundary.py" && pass "tenant lint OK" || fail "tenant lint failed"
+    fi
 fi
 
 section "Summary"
