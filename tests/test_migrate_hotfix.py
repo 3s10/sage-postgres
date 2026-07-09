@@ -113,14 +113,15 @@ def test_reingest_is_idempotent(tmp_path):
             map1 = await ingest_sessions(str(db), profile_id, pg_conn)
             map2 = await ingest_sessions(str(db), profile_id, pg_conn)
             assert map1 == map2
-            await pg_conn.execute(
-                "SELECT set_config('app.current_profile_id', $1, true)",
-                profile_id,
-            )
-            row = await pg_conn.fetchrow(
-                "SELECT COUNT(*) AS c FROM conversations WHERE profile_id = $1::uuid",
-                profile_id,
-            )
+            async with pg_conn.transaction():
+                await pg_conn.execute(
+                    "SELECT set_config('app.current_profile_id', $1, true)",
+                    profile_id,
+                )
+                row = await pg_conn.fetchrow(
+                    "SELECT COUNT(*) AS c FROM conversations WHERE profile_id = $1::uuid",
+                    profile_id,
+                )
             assert row["c"] == 1
         finally:
             await pg_conn.close()

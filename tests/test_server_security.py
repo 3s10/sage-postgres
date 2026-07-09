@@ -109,6 +109,8 @@ def test_db_error_does_not_leak_sql(client, auth_headers):
     bad_conn = MagicMock()
     bad_tr = MagicMock()
     bad_tr.start = AsyncMock(return_value=None)
+    bad_tr.commit = AsyncMock(return_value=None)
+    bad_tr.rollback = AsyncMock(return_value=None)
     bad_conn.transaction.return_value = bad_tr
     bad_conn.execute = AsyncMock(return_value="")
     bad_conn.fetch.side_effect = asyncpg.PostgresError("SELECT * FROM secrets")
