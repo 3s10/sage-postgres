@@ -34,12 +34,16 @@ echo "Python:     $PYTHON"
     exit 1
 }
 
-install -d "$HERMES/bin" "$HERMES/plugins/sage-memory" "$HERMES/skills/memory/sage-memory" "$HERMES/certs"
+install -d "$HERMES/bin" "$HERMES/plugins/sage-memory" "$HERMES/skills/memory/sage-memory" "$HERMES/certs" "$HERMES/plugins/sage-postgres"
 
 sed "1s|.*|#!$PYTHON|" "$SRC/sage-memory" > "$HERMES/bin/sage-memory"
 chmod 755 "$HERMES/bin/sage-memory"
 install -m 644 "$SRC/plugin.yaml" "$SRC/sage_memory_skill.yaml" "$HERMES/plugins/sage-memory/"
 install -m 644 "$SRC/SKILL.md" "$HERMES/skills/memory/sage-memory/SKILL.md"
+
+# Install MemoryProvider plugin (automatic turn-by-turn ingestion)
+install -m 644 "$SRC/memory_provider/__init__.py" "$HERMES/plugins/sage-postgres/__init__.py"
+install -m 644 "$SRC/memory_provider/plugin.yaml" "$HERMES/plugins/sage-postgres/plugin.yaml"
 
 if [ ! -f "$HERMES/sage.env" ]; then
     install -m 600 "$SRC/sage.env.example" "$HERMES/sage.env"
