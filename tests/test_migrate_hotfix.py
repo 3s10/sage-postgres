@@ -5,6 +5,7 @@ import sys
 import uuid
 from pathlib import Path
 
+import asyncpg
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
@@ -12,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from hermes_ingest import ingest_sessions
 from sage_migrate import as_uuid, coerce_uuid, compute_checksum, count_empty_ids, STORE_TABLE_MAP
 from hermes_ingest import _build_session_metadata
+
+SCHEMA_DSN = os.environ.get("SAGE_SCHEMA_DSN")
 
 
 def test_compute_checksum_returns_sha256_hex():
@@ -82,11 +85,24 @@ def test_build_session_metadata_allowlist():
     reason="requires SAGE_TEST_DSN/SAGE_DSN live PostgreSQL",
 )
 async def test_reingest_is_idempotent(tmp_path, pg_conn):
+    if SCHEMA_DSN is None:
+        pytest.skip("requires SAGE_SCHEMA_DSN")
     db = tmp_path / "state.db"
     with sqlite3.connect(str(db)) as conn:
         conn.execute("CREATE TABLE sessions (id TEXT, started_at REAL, title TEXT, source TEXT)")
         conn.execute("INSERT INTO sessions VALUES ('sess-1', 1700000000.0, 't', 'cli')")
     profile_id = str(uuid.uuid4())
+    schema_conn = await asyncpg.connect(SCHEMA_DSN)
+    try:
+        await schema_conn.fetchval(
+            "SELECT create_sage_profile($1, $2, $3, $4)",
+            uuid.UUID(profile_id),
+            f"reingest-{profile_id[:8]}",
+            f"ri{profile_id.replace('-', '')[:14]}",
+            "hash-not-used-for-ingest-test",
+        )
+    finally:
+        await schema_conn.close()
     map1 = await ingest_sessions(str(db), profile_id, pg_conn)
     map2 = await ingest_sessions(str(db), profile_id, pg_conn)
     assert map1 == map2

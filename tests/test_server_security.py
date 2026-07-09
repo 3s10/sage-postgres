@@ -123,7 +123,7 @@ def test_db_error_does_not_leak_sql(client, auth_headers):
             response = client.post(
                 "/api/v1/memory/search",
                 headers=auth_headers,
-                json={"embedding": [0.0] * 384, "top_k": 5},
+                json={"embedding": [0.0] * 383 + [1.0], "top_k": 5},
             )
         assert response.status_code == 503
         assert "SELECT" not in response.text
