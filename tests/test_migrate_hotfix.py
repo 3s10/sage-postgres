@@ -3,6 +3,7 @@ import os
 import sqlite3
 import sys
 import uuid
+import asyncio
 from pathlib import Path
 
 import asyncpg
@@ -84,32 +85,43 @@ def test_build_session_metadata_allowlist():
     os.environ.get("SAGE_TEST_DSN") is None,
     reason="requires SAGE_TEST_DSN/SAGE_DSN live PostgreSQL",
 )
-async def test_reingest_is_idempotent(tmp_path, pg_conn):
+def test_reingest_is_idempotent(tmp_path):
     if SCHEMA_DSN is None:
         pytest.skip("requires SAGE_SCHEMA_DSN")
-    db = tmp_path / "state.db"
-    with sqlite3.connect(str(db)) as conn:
-        conn.execute("CREATE TABLE sessions (id TEXT, started_at REAL, title TEXT, source TEXT)")
-        conn.execute("INSERT INTO sessions VALUES ('sess-1', 1700000000.0, 't', 'cli')")
-    profile_id = str(uuid.uuid4())
-    schema_conn = await asyncpg.connect(SCHEMA_DSN)
-    try:
-        await schema_conn.fetchval(
-            "SELECT create_sage_profile($1, $2, $3, $4)",
-            uuid.UUID(profile_id),
-            f"reingest-{profile_id[:8]}",
-            f"ri{profile_id.replace('-', '')[:14]}",
-            "hash-not-used-for-ingest-test",
-        )
-    finally:
-        await schema_conn.close()
-    map1 = await ingest_sessions(str(db), profile_id, pg_conn)
-    map2 = await ingest_sessions(str(db), profile_id, pg_conn)
-    assert map1 == map2
-    row = await pg_conn.fetchrow(
-        "SELECT COUNT(*) AS c FROM conversations WHERE profile_id = $1", profile_id
-    )
-    assert row["c"] == 1
+
+    async def _run() -> None:
+        dsn = os.environ.get("SAGE_TEST_DSN", os.environ.get("SAGE_DSN"))
+        db = tmp_path / "state.db"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE sessions (id TEXT, started_at REAL, title TEXT, source TEXT)")
+            conn.execute("INSERT INTO sessions VALUES ('sess-1', 1700000000.0, 't', 'cli')")
+        profile_id = str(uuid.uuid4())
+        schema_conn = await asyncpg.connect(SCHEMA_DSN)
+        try:
+            await schema_conn.fetchval(
+                "SELECT create_sage_profile($1, $2, $3, $4)",
+                uuid.UUID(profile_id),
+                f"reingest-{profile_id[:8]}",
+                f"ri{profile_id.replace('-', '')[:14]}",
+                "hash-not-used-for-ingest-test",
+            )
+        finally:
+            await schema_conn.close()
+
+        pg_conn = await asyncpg.connect(dsn)
+        try:
+            map1 = await ingest_sessions(str(db), profile_id, pg_conn)
+            map2 = await ingest_sessions(str(db), profile_id, pg_conn)
+            assert map1 == map2
+            row = await pg_conn.fetchrow(
+                "SELECT COUNT(*) AS c FROM conversations WHERE profile_id = $1",
+                profile_id,
+            )
+            assert row["c"] == 1
+        finally:
+            await pg_conn.close()
+
+    asyncio.run(_run())
 
 
 def test_build_session_metadata_raises_on_none_guard(tmp_path):
