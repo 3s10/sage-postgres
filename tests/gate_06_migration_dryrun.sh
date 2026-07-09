@@ -17,7 +17,7 @@ if [ ! -d "$SAGE_DIR" ]; then
     gate_skip "SAGE directory not found: $SAGE_DIR"
 fi
 
-PYTHON="${SAGE_VENV_PYTHON:-/home/tristen/sage-postgres/.venv/bin/python}"
+PYTHON="${SAGE_VENV_PYTHON:-python3}"
 PYTHONPATH="$REPO_ROOT/src" "$PYTHON" "$REPO_ROOT/src/sage_migrate.py" \
     --dry-run \
     --sage-dir "$SAGE_DIR" \

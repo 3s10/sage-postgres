@@ -59,17 +59,14 @@ def profile_b():
     return str(uuid.uuid4())
 
 
-@pytest.fixture(scope="session")
-async def pg_pool():
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=5)
-    yield pool
-    await pool.close()
-
-
 @pytest.fixture
-async def pg_conn(pg_pool):
-    async with pg_pool.acquire() as conn:
+async def pg_conn():
+    """Per-test connection — avoids session-pool / event-loop mismatch on CI."""
+    conn = await asyncpg.connect(DSN)
+    try:
         yield conn
+    finally:
+        await conn.close()
 
 
 @pytest.fixture

@@ -121,13 +121,28 @@ def _scan_patterns(text: str) -> list[PiiHit]:
     return hits
 
 
-def find_pii(text: str) -> list[PiiHit]:
+def _find_pii_with_source(text: str) -> tuple[str, list[PiiHit]]:
+    """Detect PII and return (scanned_text, merged_hits).
+
+    Hit spans are relative to ``scanned_text``. When the first (verbatim) pass
+    finds nothing, a second pass runs over the evasion-normalized form and
+    ``scanned_text`` is that normalized string. Any caller that redacts by span
+    MUST redact against the returned ``scanned_text`` — redacting the original
+    with normalized-pass spans misaligns them and can leave obfuscated PII
+    exposed (e.g. "a [at] b [dot] com").
+    """
     if not text:
-        return []
+        return text, []
+    scanned = text
     hits = _scan_patterns(text)
     if not hits:
-        hits = _scan_patterns(_normalize_evasion(text))
-    return _merge_hits(hits)
+        scanned = _normalize_evasion(text)
+        hits = _scan_patterns(scanned)
+    return scanned, _merge_hits(hits)
+
+
+def find_pii(text: str) -> list[PiiHit]:
+    return _find_pii_with_source(text)[1]
 
 
 def pii_kinds(text: str) -> list[str]:
@@ -135,8 +150,14 @@ def pii_kinds(text: str) -> list[str]:
 
 
 def apply_policy(text: str, policy: PiiPolicy) -> tuple[str, list[str]]:
-    """Return (possibly redacted text, pii kinds found). Raises ValueError if reject."""
-    hits = find_pii(text)
+    """Return (possibly redacted text, pii kinds found). Raises ValueError if reject.
+
+    REDACT redacts against the same text the spans were found in (see
+    ``_find_pii_with_source``): for evasion-obfuscated PII the returned text is
+    the normalized, redacted form, so the PII is actually removed rather than
+    mangled at the wrong offsets.
+    """
+    scanned, hits = _find_pii_with_source(text)
     if not hits:
         return text, []
 
@@ -146,7 +167,7 @@ def apply_policy(text: str, policy: PiiPolicy) -> tuple[str, list[str]]:
     if policy == PiiPolicy.REJECT:
         raise ValueError(f"PII detected ({', '.join(kinds)})")
 
-    redacted = text
+    redacted = scanned
     for hit in sorted(hits, key=lambda h: h.span[0], reverse=True):
         start, end = hit.span
         label = _REDACT_LABEL.get(hit.kind, "[REDACTED]")
@@ -170,6 +191,12 @@ if __name__ == "__main__":
         assert (name == "clean") == (not kinds), (name, kinds)
     out, _ = apply_policy("Email bob@test.org please", PiiPolicy.REDACT)
     assert "[REDACTED-EMAIL]" in out and "@" not in out
+    # Evasion-obfuscated PII must be fully removed in REDACT mode, not mangled at
+    # the wrong offsets (spans come from the normalized pass).
+    out, kinds = apply_policy("email me at bob (at) corp (dot) com thanks", PiiPolicy.REDACT)
+    assert kinds == ["email"], kinds
+    assert "[REDACTED-EMAIL]" in out
+    assert "bob" not in out and "corp" not in out, out
     try:
         apply_policy("SSN 123-45-6789", PiiPolicy.REJECT)
         raise SystemExit("expected reject")

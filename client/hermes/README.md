@@ -87,8 +87,29 @@ Output is compact JSON. Fact types: `agent_memory` (default), `user_profile`,
   rather than duplicates.
 - Lower `distance` = closer match; above ~0.7 is usually noise.
 - The full HTTP API (conversations, attachments, feedback, batch store) is
-  available on `SAGE_BASE_URL` with `Authorization: Bearer $SAGE_API_KEY` —
+  available on `SAGE_BASE_URL` with `Authorization: Bearer ***` —
   see the repo README and `docs/`.
+
+## MemoryProvider (automatic ingestion)
+
+The `sage-memory` CLI is for manual store/search. For **automatic**
+turn-by-turn memory ingestion by Hermes, use the MemoryProvider plugin:
+
+```bash
+# After running install_connector.sh above:
+hermes config set memory.provider sage-postgres
+# Or edit ~/.hermes/config.yaml directly:
+#   memory:
+#     provider: sage-postgres
+```
+
+**What it does:**
+- `prefetch()` — searches SAGE for relevant context before each turn
+- `sync_turn()` — auto-ingests every user/assistant pair into SAGE
+- `on_memory_write()` — mirrors built-in memory writes into the shared backend
+
+Both the CLI and MemoryProvider can coexist. The MemoryProvider requires
+`sentence-transformers` (same as the CLI).
 
 ## Moving to a new server
 

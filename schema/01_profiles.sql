@@ -17,7 +17,10 @@ CREATE INDEX IF NOT EXISTS idx_profiles_api_key_prefix ON profiles(api_key_prefi
 CREATE INDEX IF NOT EXISTS idx_profiles_api_key_hash ON profiles USING hash(api_key_hash);
 
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE profiles FORCE ROW LEVEL SECURITY;
+-- ponytail: no FORCE — sage_schema_owner provisions via SECURITY DEFINER without
+-- app.current_profile_id; tenant data tables still use FORCE RLS (02–05).
+ALTER TABLE profiles OWNER TO sage_schema_owner;
+
 
 -- Profile reads only via verify_api_key(); no direct SELECT for sage_app
 DROP POLICY IF EXISTS profiles_rls ON profiles;

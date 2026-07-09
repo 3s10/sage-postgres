@@ -25,7 +25,7 @@ jobs:
       - name: Shellcheck gate scripts
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-          shellcheck tests/*.sh schema/deploy_schema.sh
+          shellcheck -x -P SCRIPTDIR tests/*.sh schema/deploy_schema.sh
 
   schema-and-gates:
     runs-on: ubuntu-latest
