@@ -1,0 +1,4 @@
+name: sage-postgres
+version: 1.0.0
+description: "SAGE PostgreSQL shared-memory connector for Hermes Agent. Implements MemoryProvider ABC for automatic turn-by-turn memory ingestion."
+author: 3s10
