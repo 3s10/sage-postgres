@@ -17,6 +17,7 @@ CREATE INDEX IF NOT EXISTS idx_profiles_api_key_prefix ON profiles(api_key_prefi
 CREATE INDEX IF NOT EXISTS idx_profiles_api_key_hash ON profiles USING hash(api_key_hash);
 
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE profiles OWNER TO sage_schema_owner;
 
 
 -- Profile reads only via verify_api_key(); no direct SELECT for sage_app
