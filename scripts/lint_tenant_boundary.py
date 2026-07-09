@@ -15,7 +15,11 @@ from pathlib import Path
 DB_METHODS = {"fetch", "execute", "fetchrow", "fetchval", "executemany"}
 ALLOWED_CM = {"db_transaction", "tenant_transaction", "pool.acquire"}
 SQLITE_NAMES = {"sqlite_conn", "cursor"}
-SAFE_DB_FUNCTIONS = frozenset({"src/sage_db.py::set_tenant"})
+SAFE_DB_FUNCTIONS = frozenset({
+    "src/sage_db.py::set_tenant",
+    # Only called with `conn` from db_transaction; sets transaction-local GUC.
+    "src/sage_mcp_server.py::_tune_hnsw_ef_search",
+})
 
 
 class TenantBoundaryChecker(ast.NodeVisitor):
