@@ -7,7 +7,7 @@ import sys
 
 from helpers import DSN, gate_skip
 
-REQUIRED_EXTENSIONS = ["vector"]  # pgvector's extension is named "vector"
+REQUIRED_EXTENSIONS = ["vector"]
 REQUIRED_TABLES = [
     "profiles", "nodes", "edges", "facts", "fact_embeddings_384",
     "conversations", "messages", "message_attachments", "feedback", "migration_state",
@@ -41,11 +41,11 @@ async def verify_schema() -> bool:
             print(f"  [OK] Extension: {ext}")
 
         for table in REQUIRED_TABLES:
-            # pg_tables is not privilege-filtered; information_schema hides tables
-            # sage_app has no grants on (profiles, migration_state — by design)
+            # to_regclass, not information_schema.tables: the latter is
+            # privilege-filtered, and sage_app intentionally has no grants
+            # on profiles (07_roles.sql)
             ok = await conn.fetchval(
-                "SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public' AND tablename = $1",
-                table,
+                "SELECT to_regclass('public.' || $1) IS NOT NULL", table
             )
             assert ok, f"Table {table} missing"
             print(f"  [OK] Table: {table}")
@@ -68,13 +68,13 @@ async def verify_schema() -> bool:
             )
             print(f"  [OK] FORCE RLS: {table}")
 
+        # pg_attribute, not information_schema.columns: privilege-filtered view
+        # hides columns of tables sage_app has no grants on
         ok = await conn.fetchval(
             """
-            SELECT 1 FROM pg_attribute a
-            JOIN pg_class c ON a.attrelid = c.oid
-            JOIN pg_namespace n ON c.relnamespace = n.oid
-            WHERE n.nspname = 'public' AND c.relname = 'migration_state'
-              AND a.attname = 'profile_id' AND NOT a.attisdropped
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid = to_regclass('public.migration_state')
+              AND attname = 'profile_id' AND NOT attisdropped
             """
         )
         assert ok, "migration_state.profile_id missing (per-profile checkpoints)"

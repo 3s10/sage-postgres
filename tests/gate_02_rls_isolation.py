@@ -20,6 +20,9 @@ async def seed_profiles(profile_a: uuid.UUID, profile_b: uuid.UUID) -> bool:
         print(f"  WARN: cannot seed profiles ({exc})")
         return False
     try:
+        # remove leftovers from prior runs: fixed api_key_hash values collide
+        # with the profiles_api_key_hash_key unique constraint
+        await conn.execute("DELETE FROM profiles WHERE name IN ('gate02_a', 'gate02_b')")
         await conn.execute(
             "SELECT create_sage_profile($1, 'gate02_a', $2, 'hash_a')",
             profile_a,

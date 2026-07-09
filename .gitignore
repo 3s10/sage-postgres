@@ -3,3 +3,7 @@ __pycache__/
 .pytest_cache/
 .env
 .venv/
+tests/fixtures/ci_sage/
+# local TLS material + ad hoc nginx runtime (never commit private keys)
+certs/
+nginx/

@@ -2,7 +2,7 @@
 
 SAGE (Semantic Agent Graph Engine) v2.0 is a **centralized PostgreSQL memory service** for AI agents. Multiple agent instances (Hermes on different VMs, batch jobs, tools) connect over HTTPS to one server and share semantic memory, episodic history, and a knowledge graph — with tenant isolation via Row-Level Security (RLS).
 
-**Deploy on a dedicated Linux server**, not a developer workstation. See **`docs/DEPLOYMENT.md`**.
+**Install:** the complete, verified server + client runbook is **`docs/INSTALL.md`**; production hardening detail in **`docs/DEPLOYMENT.md`**. Prefer a dedicated Linux server for production.
 
 ---
 
@@ -48,8 +48,10 @@ Agent VMs → nginx (TLS 1.3, :8743) → FastAPI (:8744, loopback) → PostgreSQ
 
 | Document | Purpose |
 |:---|:---|
+| **[docs/INSTALL.md](docs/INSTALL.md)** | **Full install runbook** — server + Hermes clients, verified end-to-end |
+| **[client/hermes/README.md](client/hermes/README.md)** | Hermes connector install (Linux/macOS/Windows) |
 | **[ROADMAP.md](ROADMAP.md)** | Phases to finish production deployment |
-| **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** | Server install (PostgreSQL, API, TLS) |
+| **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** | Server install hardening detail (PostgreSQL, API, TLS) |
 | **[docs/DATA_GOVERNANCE.md](docs/DATA_GOVERNANCE.md)** | PII control, profile tiers, local vs cloud agents |
 | **[docs/TECHNICAL_SPECIFICATION.md](docs/TECHNICAL_SPECIFICATION.md)** | API, schema, security |
 | **[docs/MIGRATION.md](docs/MIGRATION.md)** | v1 SQLite → v2 PostgreSQL |

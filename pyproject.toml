@@ -14,6 +14,8 @@ dev = [
     "pytest-order>=1",
     "asyncpg>=0.29",
     "httpx>=0.27",
+    "psycopg2-binary>=2.9",
+    "argon2-cffi>=23",
 ]
 
 [tool.pytest.ini_options]

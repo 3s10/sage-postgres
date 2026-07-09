@@ -27,6 +27,8 @@ Environment:
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -214,6 +216,17 @@ class AttachmentUpload(BaseModel):
     filename: Annotated[str | None, Field(default=None, max_length=256)]
     data: Annotated[bytes, Field(...)]  # base64-encoded in JSON
     size_bytes: Annotated[int, Field(..., ge=1, le=MAX_ATTACHMENT_SIZE)]
+
+    @field_validator("data", mode="before")
+    @classmethod
+    def _decode_base64(cls, v: object) -> object:
+        # pydantic maps JSON str -> bytes via utf-8, not base64; decode here
+        if isinstance(v, str):
+            try:
+                return base64.b64decode(v, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("data must be valid base64") from exc
+        return v
 
 
 class FeedbackRequest(BaseModel):
@@ -504,6 +517,11 @@ async def memory_search(request: Request, req: SearchRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="embedding required (384-dim vector)",
         )
+    if not any(req.embedding) or not all(math.isfinite(v) for v in req.embedding):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="embedding must be finite and non-zero (cosine distance undefined)",
+        )
     async with db_transaction(profile_id) as conn:
         params: list = [req.embedding]
         query = (
@@ -527,7 +545,8 @@ async def memory_search(request: Request, req: SearchRequest):
             {
                 "id": str(r["id"]),
                 "text": r["text"],
-                "distance": float(r["distance"]),
+                # zero-norm stored vectors also yield NaN; JSON has no NaN
+                "distance": float(r["distance"]) if math.isfinite(r["distance"]) else None,
                 "fact_type": r["fact_type"],
                 "source": r["source"],
             }

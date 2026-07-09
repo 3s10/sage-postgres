@@ -1,7 +1,7 @@
 -- verify_schema.sql — post-deploy sanity checks (run as superuser or schema owner)
 \set ON_ERROR_STOP on
 
-SELECT 'extension:pgvector' AS check,
+SELECT 'extension:vector' AS check,
        EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector') AS ok;
 
 SELECT 'table:' || t AS check,

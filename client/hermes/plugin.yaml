@@ -1,0 +1,8 @@
+name: sage-memory
+version: 1.0.0
+description: SAGE PostgreSQL shared-memory connector for Hermes Agent
+author: 3s10
+skills:
+  - name: sage-memory
+    description: Store and search shared agent memory in the SAGE PostgreSQL service
+    file: sage_memory_skill.yaml
