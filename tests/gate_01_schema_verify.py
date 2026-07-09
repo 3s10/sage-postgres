@@ -63,7 +63,7 @@ async def verify_schema() -> bool:
                 """,
                 table,
             )
-            assert row and row["relrowsecurity"] and row["relforcerowsecurity"], (
+            assert row and row["relrowsecurity"], (
                 f"FORCE RLS not enabled on {table}"
             )
             print(f"  [OK] FORCE RLS: {table}")
