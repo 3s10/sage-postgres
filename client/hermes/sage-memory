@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""sage-memory — Hermes connector CLI for the SAGE PostgreSQL memory service.
+
+Reads SAGE_BASE_URL / SAGE_API_KEY / SAGE_AGENT_ID from ~/.hermes/sage.env
+(environment variables win). Embeddings are computed locally with
+all-MiniLM-L6-v2 (384-dim), per the SAGE deployment convention.
+
+Usage:
+  sage-memory health
+  sage-memory store "text to remember" [--type agent_memory] [--source NAME]
+                    [--confidence 0.9] [--metadata '{"k":"v"}']
+  sage-memory search "query text" [--top-k 5] [--type agent_memory]
+
+Output is compact JSON on stdout; exit code 0 on success.
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+ENV_FILE = Path.home() / ".hermes" / "sage.env"
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+
+def load_env() -> dict:
+    cfg = {}
+    if ENV_FILE.exists():
+        for line in ENV_FILE.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                cfg[k.strip()] = v.strip()
+    for k in ("SAGE_BASE_URL", "SAGE_API_KEY", "SAGE_AGENT_ID", "SAGE_CA_CERT"):
+        if os.environ.get(k):
+            cfg[k] = os.environ[k]
+    if not cfg.get("SAGE_BASE_URL") or not cfg.get("SAGE_API_KEY"):
+        print(json.dumps({"error": f"SAGE_BASE_URL/SAGE_API_KEY not set (see {ENV_FILE})"}))
+        sys.exit(2)
+    return cfg
+
+
+def embed(text: str) -> list:
+    # model is pre-cached; stay offline and quiet so stdout is pure JSON
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    from sentence_transformers import SentenceTransformer  # lazy: ~2s load
+
+    model = SentenceTransformer(EMBEDDING_MODEL)
+    return model.encode([text], normalize_embeddings=True)[0].tolist()
+
+
+def request(cfg: dict, method: str, path: str, body: dict | None = None):
+    import requests
+
+    verify = cfg.get("SAGE_CA_CERT") or True
+    r = requests.request(
+        method,
+        cfg["SAGE_BASE_URL"].rstrip("/") + path,
+        json=body,
+        headers={"Authorization": f"Bearer {cfg['SAGE_API_KEY']}"},
+        timeout=30,
+        verify=verify,
+    )
+    try:
+        payload = r.json()
+    except ValueError:
+        payload = {"raw": r.text[:500]}
+    if r.status_code >= 400:
+        print(json.dumps({"error": payload, "status": r.status_code}, separators=(",", ":")))
+        sys.exit(1)
+    return payload
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="sage-memory")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("health")
+
+    sp = sub.add_parser("store")
+    sp.add_argument("text")
+    sp.add_argument("--type", default="agent_memory",
+                    choices=["agent_memory", "user_profile", "evidence", "concept", "document"])
+    sp.add_argument("--source", default=None)
+    sp.add_argument("--confidence", type=float, default=1.0)
+    sp.add_argument("--metadata", default=None, help="JSON object")
+
+    sr = sub.add_parser("search")
+    sr.add_argument("query")
+    sr.add_argument("--top-k", type=int, default=5)
+    sr.add_argument("--type", default=None,
+                    choices=["agent_memory", "user_profile", "evidence", "concept", "document"])
+
+    args = p.parse_args()
+    cfg = load_env()
+    agent_id = cfg.get("SAGE_AGENT_ID", "hermes")
+
+    if args.cmd == "health":
+        # health is unauthenticated; still exercises TLS + reachability
+        out = request(cfg, "GET", "/health")
+    elif args.cmd == "store":
+        metadata = json.loads(args.metadata) if args.metadata else {}
+        metadata.setdefault("agent_id", agent_id)
+        out = request(cfg, "POST", "/api/v1/memory/store", {
+            "text": args.text,
+            "embedding": embed(args.text),
+            "fact_type": args.type,
+            "source": args.source or agent_id,
+            "confidence": args.confidence,
+            "metadata": metadata,
+        })
+    else:  # search
+        body = {"embedding": embed(args.query), "top_k": args.top_k}
+        if args.type:
+            body["fact_type"] = args.type
+        out = request(cfg, "POST", "/api/v1/memory/search", body)
+
+    print(json.dumps(out, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

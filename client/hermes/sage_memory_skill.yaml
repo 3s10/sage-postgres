@@ -1,0 +1,14 @@
+name: sage-memory
+version: 1.0.0
+description: Store and search shared agent memory in the SAGE PostgreSQL service
+category: memory
+triggers:
+  - "sage memory"
+  - "shared memory"
+  - "remember across agents"
+  - "sage search"
+  - "sage store"
+steps:
+  - action: "Use the sage-memory CLI to store or search shared agent memory."
+    tool: "terminal"
+    command: "~/.hermes/bin/sage-memory --help"

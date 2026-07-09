@@ -85,17 +85,7 @@ Restart PostgreSQL after changes.
 ## 4. Database and Schema
 
 ```bash
-sudo -u postgres psql <<'EOF'
-CREATE DATABASE sage;
-\c sage
-EOF
-
-# Set login passwords (use strong secrets in production)
-sudo -u postgres psql -d sage <<'EOF'
-ALTER ROLE sage_app WITH LOGIN PASSWORD 'CHANGE_ME_app';
-ALTER ROLE sage_migrator WITH LOGIN PASSWORD 'CHANGE_ME_migrator';
-ALTER ROLE sage_schema_owner WITH LOGIN PASSWORD 'CHANGE_ME_owner';
-EOF
+sudo -u postgres psql -c "CREATE DATABASE sage;"
 
 # Clone repo or copy deployment bundle to server
 cd /opt
@@ -105,9 +95,19 @@ sudo git clone https://github.com/3s10/sage-postgres.git sage-mcp
 cd /opt/sage-mcp
 sudo bash schema/deploy_schema.sh "postgresql://postgres@localhost/sage"
 
+# Roles are created NOLOGIN by 00_extensions.sql — enable logins AFTER deploy
+# (use strong secrets in production)
+sudo -u postgres psql -d sage <<'EOF'
+ALTER ROLE sage_app WITH LOGIN PASSWORD 'CHANGE_ME_app';
+ALTER ROLE sage_migrator WITH LOGIN PASSWORD 'CHANGE_ME_migrator';
+ALTER ROLE sage_schema_owner WITH LOGIN PASSWORD 'CHANGE_ME_owner';
+EOF
+
 # pgAudit objects (after shared_preload_libraries restart)
 sudo -u postgres psql -d sage -f schema/02_pgaudit.sql
 ```
+
+`deploy_schema.sh` is idempotent — safe to re-run after a partial failure.
 
 Verify:
 
@@ -119,29 +119,13 @@ sudo -u postgres psql -d sage -f schema/verify_schema.sql
 
 ## 5. Create Shared Memory Profile
 
-All agents that should share memory use **one profile**. Generate a key:
+All agents that should share memory use **one profile**. With `SAGE_SCHEMA_DSN`
+set (or present in `.env`):
 
 ```bash
 cd /opt/sage-mcp
-python3 <<'PYEOF'
-import secrets, uuid
-from argon2 import PasswordHasher
-
-ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
-profile_id = uuid.uuid4()
-api_key = secrets.token_hex(32)  # 64 hex chars; first 16 used as prefix
-prefix = api_key[:16]
-key_hash = ph.hash(api_key)
-
-print(f"PROFILE_ID={profile_id}")
-print(f"API_KEY={api_key}")
-print(f"PREFIX={prefix}")
-print(f"HASH={key_hash}")
-print()
-print("-- Run as postgres superuser:")
-print(f"""INSERT INTO profiles (id, name, api_key_prefix, api_key_hash, metadata)
-VALUES ('{profile_id}', 'shared-agents', '{prefix}', '{key_hash}', '{{"purpose": "multi-agent shared memory"}}');""")
-PYEOF
+.venv/bin/python _create_profile.py shared-agents
+# → prints PROFILE_ID and API_KEY once — save both
 ```
 
 Store `API_KEY` in each agent VM's secrets (not in git). Record `PROFILE_ID` for migration/ingest.
@@ -229,17 +213,21 @@ For production, use an internal CA (step-ca, cfssl) and distribute trust to agen
 
 ## 8. Hermes Agent Configuration
 
-On each agent VM (example YAML fragment — adjust to your Hermes config format):
+A ready-made connector (CLI + Hermes plugin + skill + installer) ships in
+**`client/hermes/`** — see `client/hermes/README.md` for Linux and Windows
+install steps. On each agent VM:
 
-```yaml
-memory:
-  provider: sage_postgres
-  base_url: https://10.0.10.10:8743
-  api_key: "<shared-api-key-from-step-5>"
-  # Embeddings: computed locally before search/store calls
-  embedding_model: sentence-transformers/all-MiniLM-L6-v2
-  embedding_dim: 384
+```bash
+bash client/hermes/install_connector.sh
+# then edit ~/.hermes/sage.env:
+#   SAGE_BASE_URL=https://10.0.10.10:8743
+#   SAGE_API_KEY=<shared-api-key-from-step-5>
+#   SAGE_AGENT_ID=<this agent's name>
+~/.hermes/bin/sage-memory health
 ```
+
+Embeddings are computed client-side (all-MiniLM-L6-v2, 384-dim) before
+search/store calls.
 
 **Convention:** pass agent identity in memory writes via Hermes hooks or custom middleware:
 
