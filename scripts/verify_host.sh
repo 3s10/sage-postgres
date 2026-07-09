@@ -146,15 +146,15 @@ else
 fi
 
 section "5. Quick pytest (offline)"
-if [ -x "$SAGE_REPO/.venv/bin/python" ]; then
-    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/python" -m pytest \
+if [ -x "$SAGE_REPO/.venv/bin/pytest" ]; then
+    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
         "$SAGE_REPO/tests/test_pii_guard.py" \
         "$SAGE_REPO/tests/test_guard.py" \
         "$SAGE_REPO/tests/test_sage_auth.py" \
         "$SAGE_REPO/tests/test_module_reload.py" \
         -q --tb=line >/dev/null && pass "offline pytest OK" || fail "offline pytest failed"
 else
-    warn "no .venv — skip offline pytest"
+    warn "no .venv/bin/pytest — skip offline pytest"
 fi
 
 if [ "$FULL" -eq 1 ]; then
@@ -173,7 +173,7 @@ if [ "$FULL" -eq 1 ]; then
     fi
 
     section "7. CI pytest suite (live DB)"
-    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/python" -m pytest \
+    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
         "$SAGE_REPO/tests/test_guard.py" \
         "$SAGE_REPO/tests/test_pii_guard.py" \
         "$SAGE_REPO/tests/test_migrate_hotfix.py" \
