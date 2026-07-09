@@ -11,7 +11,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SAGE_REPO="${SAGE_REPO:-$REPO_ROOT}"
 HERMES_DIR="${HERMES_DIR:-$HOME/.hermes}"
-CODENAME="NEBULA-$(date +%s)"
+CODENAME="NEBULA-T4-$(openssl rand -hex 4)"
 FAIL=0
 
 pass() { echo "  OK: $*"; }
