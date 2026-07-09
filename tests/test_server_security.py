@@ -103,12 +103,14 @@ def test_batch_size_limit_enforced(client, auth_headers):
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
 def test_db_error_does_not_leak_sql(client, auth_headers):
-    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock, MagicMock, patch
     import sage_mcp_server
 
-    bad_conn = AsyncMock()
-    bad_conn.transaction.return_value = AsyncMock()
+    bad_conn = MagicMock()
+    bad_tr = MagicMock()
+    bad_tr.start = AsyncMock(return_value=None)
+    bad_conn.transaction.return_value = bad_tr
+    bad_conn.execute = AsyncMock(return_value="")
     bad_conn.fetch.side_effect = asyncpg.PostgresError("SELECT * FROM secrets")
 
     class _AcquireCtx:
