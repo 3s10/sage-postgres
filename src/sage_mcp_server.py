@@ -699,6 +699,52 @@ async def readiness_check():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable")
 
 
+@app.get("/api/v1/stats")
+async def get_stats(request: Request):
+    """Per-profile store statistics.
+
+    Originated as a WIP hotfix on the SAGE host (stash@{0}); landed properly
+    with two fixes: the embeddings table is fact_embeddings_384 (the stash
+    queried a nonexistent fact_embeddings), and the database size is labeled
+    as database-wide — pg_database_size cannot be scoped per profile.
+    """
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+
+    async with db_transaction(profile_id) as conn:
+        # RLS already scopes rows to the profile; explicit predicates kept as
+        # belt-and-braces against a future policy regression.
+        fact_types = await conn.fetch(
+            "SELECT fact_type, COUNT(*) AS count FROM facts WHERE profile_id = $1 GROUP BY fact_type",
+            profile_id,
+        )
+        embeddings_count = await conn.fetchval(
+            "SELECT COUNT(*) FROM fact_embeddings_384 fe "
+            "JOIN facts f ON fe.fact_id = f.id WHERE f.profile_id = $1",
+            profile_id,
+        )
+        conversations_count = await conn.fetchval(
+            "SELECT COUNT(*) FROM conversations WHERE profile_id = $1", profile_id
+        )
+        messages_count = await conn.fetchval(
+            "SELECT COUNT(*) FROM messages WHERE profile_id = $1", profile_id
+        )
+        db_size = await conn.fetchval(
+            "SELECT pg_size_pretty(pg_database_size(current_database()))"
+        )
+
+    by_type = {row["fact_type"]: row["count"] for row in fact_types}
+    return {
+        "profile_id": str(profile_id),
+        "facts": {"total": sum(by_type.values()), "by_type": by_type},
+        "embeddings": embeddings_count,
+        "conversations": conversations_count,
+        "messages": messages_count,
+        "database_size_total": db_size,  # whole database, NOT per-profile
+        "server_version": "2.0.0",
+    }
+
+
 # ── Memory Endpoints ───────────────────────────────────────────────────────
 
 @app.post("/api/v1/memory/search")
