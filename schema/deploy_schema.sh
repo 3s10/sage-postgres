@@ -23,6 +23,7 @@ FILES=(
     09_fts.sql
     10_records.sql
     11_tracks.sql
+    12_worker_helpers.sql
 )
 
 echo "=== SAGE Schema Deployment ==="
