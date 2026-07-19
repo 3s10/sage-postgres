@@ -1,0 +1,118 @@
+{
+  "summary": {
+    "overall": {
+      "n": 8,
+      "hit_at_5": 0.25,
+      "precision_at_5": 0.15,
+      "mrr": 0.15,
+      "empty_correct_rate": 0.0
+    },
+    "by_category": {
+      "event_vs_preference": {
+        "n": 2,
+        "hit_at_5": 0.0,
+        "precision_at_5": 0.0,
+        "mrr": 0.0,
+        "empty_correct_rate": 0.0
+      },
+      "exact": {
+        "n": 2,
+        "hit_at_5": 0.5,
+        "precision_at_5": 0.5,
+        "mrr": 0.5,
+        "empty_correct_rate": null
+      },
+      "negative": {
+        "n": 1,
+        "hit_at_5": 0.0,
+        "precision_at_5": 0.0,
+        "mrr": 0.0,
+        "empty_correct_rate": 0.0
+      },
+      "paraphrase": {
+        "n": 2,
+        "hit_at_5": 0.5,
+        "precision_at_5": 0.1,
+        "mrr": 0.1,
+        "empty_correct_rate": null
+      },
+      "recency": {
+        "n": 1,
+        "hit_at_5": 0.0,
+        "precision_at_5": 0.0,
+        "mrr": 0.0,
+        "empty_correct_rate": 0.0
+      }
+    }
+  },
+  "latency_ms": {
+    "p50": 61.31504999939352,
+    "p95": 66.07669999357313
+  },
+  "queries": [
+    {
+      "query": "What is the SAGE memory service backed by?",
+      "category": "paraphrase",
+      "hit": false,
+      "precision_at_5": 0.0,
+      "reciprocal_rank": 0.0,
+      "empty_correct": null
+    },
+    {
+      "query": "sage-postgres",
+      "category": "exact",
+      "hit": true,
+      "precision_at_5": 1.0,
+      "reciprocal_rank": 1.0,
+      "empty_correct": null
+    },
+    {
+      "query": "What is my pet iguana's name?",
+      "category": "negative",
+      "hit": false,
+      "precision_at_5": 0.0,
+      "reciprocal_rank": 0.0,
+      "empty_correct": false
+    },
+    {
+      "query": "What embedding model does SAGE use?",
+      "category": "exact",
+      "hit": false,
+      "precision_at_5": 0.0,
+      "reciprocal_rank": 0.0,
+      "empty_correct": null
+    },
+    {
+      "query": "How does Hermes connect to long-term memory?",
+      "category": "paraphrase",
+      "hit": true,
+      "precision_at_5": 0.2,
+      "reciprocal_rank": 0.2,
+      "empty_correct": null
+    },
+    {
+      "query": "Did I attend a salsa fundraiser?",
+      "category": "event_vs_preference",
+      "hit": false,
+      "precision_at_5": 0.0,
+      "reciprocal_rank": 0.0,
+      "empty_correct": null
+    },
+    {
+      "query": "Do I love salsa dancing?",
+      "category": "event_vs_preference",
+      "hit": false,
+      "precision_at_5": 0.0,
+      "reciprocal_rank": 0.0,
+      "empty_correct": false
+    },
+    {
+      "query": "What did we decide in the last turn?",
+      "category": "recency",
+      "hit": false,
+      "precision_at_5": 0.0,
+      "reciprocal_rank": 0.0,
+      "empty_correct": false
+    }
+  ]
+}

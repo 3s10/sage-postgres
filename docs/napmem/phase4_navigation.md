@@ -34,7 +34,7 @@ Steps:
 2. Find how the harness routes a model's tool call whose name matches a provider schema. Expected: a method like `execute_tool(name, arguments) -> str` on the provider, or a callback in `register(ctx)`. Whatever it is, write it down in this doc's margin and match it exactly.
 3. If the harness does NOT dispatch provider tools: **stop this phase** and file the gap against the Hermes repo instead. Do not build a parallel dispatch mechanism inside SAGE's plugin — that's the harness's job.
 
-Everything below assumes the contract is `execute_tool(self, name: str, arguments: dict) -> str`. Adjust names to reality after step 2.
+Everything below assumes the contract is `handle_tool_call(self, name: str, arguments: dict) -> str` (verified Phase 0 on Hermes agent — see `baseline.md`). Adjust only if Phase 0 re-check finds a different name.
 
 ---
 
