@@ -1,0 +1,90 @@
+"""NapMem Phase 2a: sync_turn episodic dual-write (mocked, no network)."""
+from __future__ import annotations
+
+import pytest
+from test_prefetch_budget import _load_provider_module
+
+
+@pytest.fixture(scope="module")
+def provider_mod():
+    return _load_provider_module()
+
+
+@pytest.fixture
+def provider(provider_mod, monkeypatch):
+    p = provider_mod.SagePostgresMemoryProvider()
+    p._cfg = {"SAGE_BASE_URL": "http://test", "SAGE_API_KEY": "k"}
+    monkeypatch.setattr(p, "_embed", lambda text: [0.0] * 384)
+    return p
+
+
+def _capture(provider_mod, monkeypatch, conv_id="11111111-1111-1111-1111-111111111111"):
+    calls = []
+
+    def fake_request(cfg, method, path, body=None):
+        calls.append({"method": method, "path": path, "body": body})
+        if path == "/api/v1/conversations":
+            return {"conversation_id": conv_id}
+        return {}
+
+    monkeypatch.setattr(provider_mod, "_request", fake_request)
+    return calls
+
+
+def test_dual_write_default(provider_mod, provider, monkeypatch):
+    calls = _capture(provider_mod, monkeypatch)
+    provider.sync_turn("hello", "world", session_id="s1")
+    paths = [c["path"] for c in calls]
+    assert paths[0] == "/api/v1/conversations"
+    assert paths[1].endswith("/messages") and paths[2].endswith("/messages")
+    assert calls[1]["body"] == {"role": "user", "content": "hello"}
+    assert calls[2]["body"] == {"role": "assistant", "content": "world"}
+    # legacy turn-blob fact still written (dual-write) by default
+    assert paths[3] == "/api/v1/memory/store"
+    assert calls[3]["body"]["fact_type"] == "agent_memory"
+
+
+def test_conversation_created_once(provider_mod, provider, monkeypatch):
+    calls = _capture(provider_mod, monkeypatch)
+    provider.sync_turn("a", "b")
+    provider.sync_turn("c", "d")
+    assert [c["path"] for c in calls].count("/api/v1/conversations") == 1
+
+
+def test_legacy_off_stops_blob_writes(provider_mod, provider, monkeypatch):
+    provider._cfg["SAGE_LEGACY_TURN_FACTS"] = "off"
+    calls = _capture(provider_mod, monkeypatch)
+    provider.sync_turn("a", "b")
+    assert all(c["path"] != "/api/v1/memory/store" for c in calls)
+    assert any(c["path"].endswith("/messages") for c in calls)
+
+
+def test_conversation_failure_still_writes_legacy(provider_mod, provider, monkeypatch):
+    calls = []
+
+    def fake_request(cfg, method, path, body=None):
+        if path == "/api/v1/conversations":
+            raise OSError("boom")
+        calls.append({"path": path, "body": body})
+        return {}
+
+    monkeypatch.setattr(provider_mod, "_request", fake_request)
+    provider.sync_turn("a", "b")
+    assert [c["path"] for c in calls] == ["/api/v1/memory/store"]
+    # retried next turn: _conversation_id stays None
+    assert provider._conversation_id is None
+
+
+def test_prefetch_uses_conversation_after_sync(provider_mod, provider, monkeypatch):
+    calls = _capture(provider_mod, monkeypatch, conv_id="22222222-2222-2222-2222-222222222222")
+    provider.sync_turn("a", "b")
+
+    ctx_calls = []
+
+    def fake_ctx(cfg, method, path, body=None):
+        ctx_calls.append(body)
+        return {"facts": [], "messages": []}
+
+    monkeypatch.setattr(provider_mod, "_request", fake_ctx)
+    provider.prefetch("q")
+    assert ctx_calls[0]["conversation_id"] == "22222222-2222-2222-2222-222222222222"

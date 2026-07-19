@@ -12,3 +12,8 @@ class FactType(str, Enum):
     EVIDENCE = "evidence"
     CONCEPT = "concept"
     DOCUMENT = "document"
+    # NapMem Phase 2b typed records (schema/10_records.sql)
+    FACT = "fact"
+    EVENT = "event"
+    PREFERENCE = "preference"
+    INSTRUCTION = "instruction"

@@ -364,6 +364,24 @@ def _hybrid_enabled() -> bool:
     return os.getenv("SAGE_HYBRID_SEARCH", "off").strip().lower() == "on"
 
 
+def _exclude_legacy() -> bool:
+    """Phase 2c: exclude legacy agent_memory turn blobs from default retrieval.
+
+    Explicit fact_type='agent_memory' requests still return them."""
+    return os.getenv("SAGE_EXCLUDE_LEGACY", "off").strip().lower() == "on"
+
+
+def _fact_conditions(fact_type, params: list) -> str:
+    """Shared WHERE tail for both retrieval arms (requires schema 10)."""
+    conds = ["f.status = 'active'"]
+    if fact_type:
+        params.append(fact_type.value)
+        conds.append(f"f.fact_type = ${len(params)}")
+    elif _exclude_legacy():
+        conds.append("f.fact_type <> 'agent_memory'")
+    return " AND ".join(conds)
+
+
 async def _vector_rows(
     conn: asyncpg.Connection,
     embedding: list[float],
@@ -378,11 +396,7 @@ async def _vector_rows(
         "FROM facts f\n"
         "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
     )
-    if fact_type:
-        params.append(fact_type.value)
-        query += "WHERE f.fact_type = $2\n"
-    else:
-        query += "WHERE TRUE\n"
+    query += "WHERE " + _fact_conditions(fact_type, params) + "\n"
     params.append(limit)
     query += "ORDER BY fe.embedding <=> $1\n"
     query += "LIMIT $" + str(len(params)) + "\n"
@@ -415,9 +429,7 @@ async def _keyword_rows(
         "FROM facts f\n"
         "WHERE f.text_tsv @@ websearch_to_tsquery('english', $1)\n"
     )
-    if fact_type:
-        params.append(fact_type.value)
-        query += "AND f.fact_type = $2\n"
+    query += "AND " + _fact_conditions(fact_type, params) + "\n"
     params.append(limit)
     query += "ORDER BY ts_rank(f.text_tsv, websearch_to_tsquery('english', $1)) DESC\n"
     query += "LIMIT $" + str(len(params)) + "\n"

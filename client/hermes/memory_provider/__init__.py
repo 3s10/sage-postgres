@@ -57,7 +57,14 @@ def _load_env() -> dict:
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 cfg[k.strip()] = v.strip()
-    for k in ("SAGE_BASE_URL", "SAGE_API_KEY", "SAGE_AGENT_ID", "SAGE_CA_CERT"):
+    for k in (
+        "SAGE_BASE_URL",
+        "SAGE_API_KEY",
+        "SAGE_AGENT_ID",
+        "SAGE_CA_CERT",
+        "SAGE_LEGACY_TURN_FACTS",
+        "SAGE_TOOL_TIER",
+    ):
         if os.environ.get(k):
             cfg[k] = os.environ[k]
     return cfg
@@ -184,8 +191,45 @@ class SagePostgresMemoryProvider(MemoryProvider):
             logger.debug("SAGE prefetch failed: %s", exc)
             return ""
 
+    def _ensure_conversation(self, session_id: str) -> str | None:
+        """Create (once per provider lifetime) the episodic conversation for
+        this session. None means 'skip this turn's episodic sync; retry next
+        turn' — a dropped turn is acceptable, a broken agent turn is not."""
+        if self._conversation_id:
+            return self._conversation_id
+        try:
+            data = _request(self._cfg, "POST", "/api/v1/conversations", {
+                "title": f"hermes {session_id or 'session'}",
+                "source": self._agent_id,
+                "metadata": {"hermes_session_id": session_id or ""},
+            })
+            self._conversation_id = data.get("conversation_id") or data.get("id")
+            return self._conversation_id
+        except Exception as exc:
+            logger.debug("SAGE conversation create failed: %s", exc)
+            return None
+
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "") -> None:
         if not self._cfg:
+            return
+
+        # Phase 2a: raw turns flow into the episodic store (layer 1). The
+        # consolidation worker extracts typed facts from here (Phase 2b).
+        conv_id = self._ensure_conversation(session_id)
+        if conv_id:
+            try:
+                for role, content in (("user", user_content), ("assistant", assistant_content)):
+                    _request(self._cfg, "POST", f"/api/v1/conversations/{conv_id}/messages", {
+                        "role": role,
+                        "content": content,
+                    })
+            except Exception as exc:
+                logger.debug("SAGE episodic sync failed: %s", exc)
+
+        # Legacy turn-blob fact (dual-write). Kept until the Phase 2b
+        # extraction quality gate passes; Phase 2c turns this off via
+        # SAGE_LEGACY_TURN_FACTS=off in sage.env.
+        if self._cfg.get("SAGE_LEGACY_TURN_FACTS", "on").lower() == "off":
             return
         try:
             text = f"User: {user_content}\nAssistant: {assistant_content}"
