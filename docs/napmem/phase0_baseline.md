@@ -130,11 +130,11 @@ N/A — read-only measurement. Delete `baseline.md` entries if captured on wrong
 
 Fill `docs/napmem/baseline.md`:
 
-- [ ] Git SHA and capture date
-- [ ] Latency p50/p95 (sql, http-search, prefetch)
-- [ ] Retrieval metrics by category
-- [ ] Storage snapshot
-- [ ] Hermes contract: PASS/FAIL
-- [ ] Extraction spike: PASS/FAIL/pending
+- [x] Git SHA and capture date
+- [x] Latency p50/p95 (http-search, prefetch; sql mode skipped — Postgres not reachable from capture host)
+- [x] Retrieval metrics by category (golden set v2, n=34, 2026-07-19)
+- [x] Storage snapshot (via Hermes A2A → SSH, `SAGE_SCHEMA_DSN` — forced RLS blanks `sage_app` reads; see baseline.md)
+- [x] Hermes contract: PARTIAL — `handle_tool_call` is the Phase 4 dispatch hook
+- [ ] Extraction spike: pending (gates Phase 2b, not Phase 1)
 
 Later phases append to `docs/napmem/results.md` against these frozen numbers.

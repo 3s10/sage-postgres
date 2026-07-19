@@ -75,19 +75,32 @@ Raw JSON: `baseline-retrieval.json`. Summary line: `hit@5=0.529 n=34 p50=53ms p9
 
 ### Full snapshot (`report_storage.sql`)
 
-**Not captured** — `psql` unavailable on Tristen-Mini; Postgres :5432 not exposed on tristen-MS-7A74 from this host.
-
-Run on the **SAGE host** (where `SAGE_DSN` resolves):
-
-```bash
-psql "$SAGE_DSN" -f scripts/report_storage.sql
-```
-
-Paste output below when available:
+**Captured 2026-07-19** via Hermes A2A → SSH → psql on tristen-MS-7A74 (PostgreSQL 16.14, db `sage`).
+**Method note:** ran under `SAGE_SCHEMA_DSN` (postgres, BYPASSRLS). The `sage_app` DSN returns **0 rows** for these queries — forced RLS with no `app.current_profile_id` set collapses every predicate to `profile_id = NULL`. `report_storage.sql` now documents this.
 
 ```
-(pending — run on tristen-MS-7A74)
+  fact_type   |  n   | text_bytes
+--------------+------+------------
+ agent_memory | 1497 | 224 kB
+ concept      |  771 | 40 kB
+ evidence     |  191 | 18 kB
+ user_profile |    1 | 59 bytes
+
+ facts_total | embeddings_total | messages_total
+-------------+------------------+----------------
+ 2208 kB     | 10 MB            | 992 kB
+
+ turns_last_7d
+---------------
+           418
 ```
+
+Additional stats from the same run: `facts` has 2,461 live / 310 dead tuples (~11% dead — watch autovacuum, no action taken).
+
+**Interpretation:**
+- **Turn blobs are already 61% of the store by count** (1,497 of 2,460 facts) and growing at ~418/week (~60/day) — one per `sync_turn`. This is the Phase 2 target, measured.
+- **Embeddings dominate storage**: `fact_embeddings_384` at 10 MB is ~4.5× the facts table. Every redundant blob costs ~4 KB of vector on top of its text — the reconciliation dedup savings are mostly *embedding* savings.
+- Growth denominator frozen: **418 agent_memory facts / 7 days**. Phase 2c success = this number goes to 0; Phase 5's "facts per 1,000 turns" compares extracted-fact volume against this rate.
 
 ### API sample (top-10 × 8 probe queries, not exhaustive)
 

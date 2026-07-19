@@ -1,4 +1,10 @@
--- NapMem storage snapshot (Phase 0). Run: psql "$SAGE_DSN" -f scripts/report_storage.sql
+-- NapMem storage snapshot (Phase 0).
+--
+-- IMPORTANT: facts/messages have FORCED Row-Level Security. A plain psql
+-- session with SAGE_DSN (sage_app role, no app.current_profile_id set) sees
+-- ZERO rows — silently. For the true cross-profile aggregate run with the
+-- BYPASSRLS role:   psql "$SAGE_SCHEMA_DSN" -f scripts/report_storage.sql
+-- For a per-profile view: SET app.current_profile_id = '<uuid>'; first.
 
 \echo '=== fact composition by type ==='
 SELECT fact_type,
