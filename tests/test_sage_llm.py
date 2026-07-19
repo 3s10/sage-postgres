@@ -61,3 +61,20 @@ def test_transport_failure_wrapped(monkeypatch):
     monkeypatch.setattr(sage_llm, "_post", boom)
     with pytest.raises(LlmError):
         chat_json("s", "u")
+
+
+def test_public_llm_url_blocked(monkeypatch):
+    monkeypatch.setenv("SAGE_LLM_URL", "https://api.openai.com/v1/chat/completions")
+    with pytest.raises(LlmError, match="not local/private"):
+        chat_json("s", "u")
+
+
+def test_public_llm_url_allowed_with_flag(monkeypatch):
+    monkeypatch.setenv("SAGE_LLM_URL", "https://api.openai.com/v1/chat/completions")
+    monkeypatch.setenv("SAGE_LLM_ALLOW_REMOTE", "1")
+
+    def fake_post(payload, url, timeout):
+        return '{"ok": true}'
+
+    monkeypatch.setattr(sage_llm, "_post", fake_post)
+    assert chat_json("s", "u") == {"ok": True}
