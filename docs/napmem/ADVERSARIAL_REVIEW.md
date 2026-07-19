@@ -6,6 +6,13 @@
 **Method:** Fresh clone + jCodemunch/jDocMunch index, code-path tracing, pytest inventory, deployment-script audit, parallel code-review + security-auditor passes  
 **Verdict:** **REQUEST CHANGES** — Phases 1–4 are largely code-complete and locally tested (~93 NapMem-related tests), but **three blockers** prevent safe fleet rollout of the worker and episodic path, and **CI does not yet enforce NapMem schema or integration tests**.
 
+> **RESOLUTION (2026-07-19, same day):** every finding below is fixed, merged, and
+> deployed — PRs #14, #17, #19, #20 (né #15), #21 (né #16), #22 (né #18); issues
+> #8–#13 closed; CI green as of `1374cfd`. Three further bugs surfaced and were
+> fixed during remediation (TTL sentinel `09738bf`, lint tenancy model `1374cfd`,
+> self-updating deploy script `eb4f796`). Outcome log: `results.md` §"Remediation
+> complete". This document is preserved as the point-in-time review of `bc3c2d5`.
+
 ---
 
 ## Executive summary

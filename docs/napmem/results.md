@@ -53,6 +53,7 @@ Append-only; one section per phase gate.
 Full write-up: `ADVERSARIAL_REVIEW.md`, remediation: `FIX_PLAN.md`, security: `SECURITY_REVIEW.md`.
 
 **Verdict: REQUEST CHANGES** before fleet worker rollout (Step 4 in `RUNBOOK.md`).
+**→ RESOLVED — see "Remediation complete" section below.**
 
 | Priority | IDs | Summary |
 |---|---|---|
@@ -65,5 +66,29 @@ Phase 1 results above **remain valid** — review targets Phases 2–4 rollout r
 **Client rollout (complete 2026-07-19):**
 - Windows Hermes (Tristen-Mini): installed via `install_memory_provider.ps1`; `memory.provider: sage-postgres` confirmed; live E2E prefetch verified against the deployed server.
 - Linux Hermes (tristen-MS-7A74): installed via `install_connector.sh` at `1c9dcd0` (A2A); `sage-postgres` was missing from `plugins.memory` in config.yaml — added, `hermes-gateway.service` restarted, provider now `active` in the default profile.
-- Open item (owner: Tristen): the Linux host's `infrastructure-admin` profile has no memory provider configured — decide whether it should also use SAGE.
+- ~~Open item: infrastructure-admin profile~~ → resolved 2026-07-19: profile config mirrors default; `sage-postgres` active (the `hermes memory status` "NOT installed ✗" is a display quirk — the command's hardcoded plugin list predates custom plugins; both profiles show it).
 - `/api/v1/stats` landed @ `2b8fe35` (fixed embeddings table name; DB size labeled database-wide).
+
+---
+
+## Remediation complete — 2026-07-19 (merge train through `eb4f796`)
+
+All adversarial-review findings fixed, merged, and deployed. Issues #8–#13 closed.
+
+| Finding | PR (merge commit) | Deployed |
+|---|---|---|
+| C1 schema/CI | #14 (`c508f1b`) | CI now builds + tests the NapMem schema |
+| S-H1 auth IP | #17 (`bd03e1d`) | nginx `X-Forwarded-For` confirmed present on host |
+| C2 + S-H2 worker profiles | #20, recreated from #15 (`8dcb81e`) | `list_profile_ids()` live — returns 8 profiles |
+| C3 + I5 conversation ensure | #21, recreated from #16 (`9734a40`) | server + both clients |
+| I2/I3/I4/I6 P1 bundle | #22, recreated from #18 (`a58be8d`) | server + both clients |
+| I1 checkpoint tie-break | #19 (`bd5631b`) | migration 13 applied |
+
+**Three additional bugs found and fixed during the train:**
+1. `09738bf` — profile-doc TTL sentinel: `time.monotonic()` vs `0.0` silently disables the fetch on hosts up <10 min (caught by the CI suite #14 enabled).
+2. `1374cfd` — tenant-boundary lint didn't model the worker's advisory-lock + per-transaction `set_tenant` tenancy (file-level exemption with rationale; safe: `sage_app` has no BYPASSRLS).
+3. `eb4f796` — deploy script `git pull`s itself mid-run → bash executed a half-stale file and skipped migrations 12/13 (applied by hand at deploy time; script now wrapped in `main()`).
+
+CI green on `main` as of `1374cfd`. Deployment verified: migrations 09–13 applied, `sage-mcp.service` healthy, both agents on the merged provider, Linux gateway restarted.
+
+**Project status:** all engineering complete. Next action is human-gated: RUNBOOK Step 3 (extraction spike) after a day or two of dual-write episodic data.

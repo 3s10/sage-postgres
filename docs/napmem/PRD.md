@@ -105,8 +105,8 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 | `PRD.md` | This document — why, what, success criteria |
 | `PLAN.md` | Phase ordering (0, 1, 2a–c, 3–5), rollout/rollback |
 | `RUNBOOK.md` | Production deployment checklist (Steps 1–7) |
-| `ADVERSARIAL_REVIEW.md` | Code/doc audit @ `bc3c2d5` — **REQUEST CHANGES** |
-| `FIX_PLAN.md` | Per-issue verify → fix → done → test |
+| `ADVERSARIAL_REVIEW.md` | Code/doc audit @ `bc3c2d5` — **REQUEST CHANGES → remediated same day** (see `results.md`) |
+| `FIX_PLAN.md` | Per-issue verify → fix → done → test — **all items merged 2026-07-19** |
 | `JUNIOR_DEV_FULL_GUIDE.md` | **Primary handoff** — full explanation for implementers |
 | `JUNIOR_DEV_TASKS.md` | Quick task checklist with PR/issue links |
 | `SECURITY_REVIEW.md` | Threat model — 0 Critical, 2 High |

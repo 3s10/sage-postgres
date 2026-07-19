@@ -2,7 +2,12 @@
 
 **Repo:** [3s10/sage-postgres](https://github.com/3s10/sage-postgres)  
 **Audit date:** 2026-07-19 @ `bc3c2d5`  
-**Status:** Fixes are implemented on open PR branches; merge in order below.
+**Status:** ✅ **COMPLETE 2026-07-19** — all six PRs merged (issues #8–#13 closed) and deployed; CI green. This guide is preserved as the working reference for the fixes and as a template for future fix trains.
+
+> **PR renumbering:** #15 → **#20**, #16 → **#21**, #18 → **#22** (the originals were
+> auto-closed when their stacked base branch was deleted at #14's merge — retarget
+> children to `main` BEFORE deleting a parent branch). Old numbers below refer to
+> the same branches/content as their replacements.
 
 This document is the **single handoff** a junior developer needs. It explains *what* is broken, *why* it matters, *exactly which files to change*, *how to verify*, and *when you are done*.
 

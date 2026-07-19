@@ -19,9 +19,11 @@ Each step says where it runs, what it does, how to verify, and how to roll back.
 Let dual-write accumulate a day or two of real episodic turns first — the spike
 scores better on live messages than on reconstructed legacy blobs.
 
-> **Blockers before Step 4 (worker):** fix C1–C3 in `FIX_PLAN.md` (schema in CI deploy,
-> worker profile enumeration, conversation ensure / `hermes_session_id`). Episodic
-> dual-write is live but session scoping is wrong until C3 lands.
+> **Blockers CLEARED 2026-07-19:** C1–C3 and all P1/security findings are merged
+> (PRs #14, #17, #19, #20, #21, #22 — see `JUNIOR_DEV_TASKS.md`) and deployed to
+> the SAGE host + both agents. Migrations 09–13 applied; `list_profile_ids()`
+> live; conversation ensure + `hermes_session_id` live; nginx `X-Forwarded-For`
+> confirmed. **Step 4's only remaining gate is the Step 3 extraction spike.**
 
 ---
 
