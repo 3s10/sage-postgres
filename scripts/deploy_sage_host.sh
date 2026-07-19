@@ -16,7 +16,7 @@ echo "== apply NapMem migrations (idempotent) =="
 # only the NapMem additions are (re)applied here. 07_roles is deliberately
 # excluded — CREATE ROLE is not idempotent.
 source .env
-for f in schema/09_fts.sql schema/10_records.sql schema/11_tracks.sql; do
+for f in schema/09_fts.sql schema/10_records.sql schema/11_tracks.sql schema/12_worker_helpers.sql; do
     echo "-- $f"
     psql "$SAGE_SCHEMA_DSN" -v ON_ERROR_STOP=1 -q -f "$f"
 done

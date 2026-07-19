@@ -593,8 +593,7 @@ async def run_cycle(dsn: str, llm, embedder, only_profile: str | None = None) ->
         if only_profile:
             profile_ids = [only_profile]
         else:
-            rows = await conn.fetch("SELECT id FROM profiles")
-            profile_ids = [str(r["id"]) for r in rows]
+            profile_ids = [str(r["list_profile_ids"]) for r in await conn.fetch("SELECT list_profile_ids()")]
         for pid in profile_ids:
             result = await consolidate_profile_once(conn, pid, llm, embedder)
             logger.info("profile %s: %s", pid, result)

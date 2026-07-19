@@ -102,7 +102,7 @@ async def verify_schema() -> bool:
         assert ok, "facts.status missing (NapMem 10_records.sql)"
         print("  [OK] facts.status column (NapMem)")
 
-        for fn in ("lookup_profile_by_name", "profile_exists", "create_sage_profile"):
+        for fn in ("lookup_profile_by_name", "profile_exists", "create_sage_profile", "list_profile_ids"):
             ok = await conn.fetchval(
                 "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid "
                 "WHERE n.nspname = 'public' AND p.proname = $1",
