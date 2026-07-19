@@ -152,5 +152,14 @@ Add `tests/test_hybrid_search.py`:
 
 ---
 
+## Implementation notes (as built, 2026-07-19)
+
+Two deviations from the spec above, both deliberate:
+
+1. **`/memory/search` now returns a `score` field.** The spec assumed it existed; it didn't (only `distance`) — which is why the Task 1.4 client floor would have silently dropped everything. Additive, backward-compatible. Keyword-only hybrid hits return `score: null`; the client keeps those (exact-term evidence).
+2. **Budget loop uses skip-and-continue, not break.** A fact that doesn't fit the remaining budget is skipped whole and later shorter facts may still fill the space — same whole-fact-or-nothing rule, better budget use.
+
+Also as built: `prefetch` switched to `/api/v1/memory/context` (Task 1.3) and appends a "## Recent Conversation" block from episodic messages; hybrid RRF applies to both `memory_search` and `memory_context` (per plan review); the flag is read per-request (`_hybrid_enabled()`), so flipping `SAGE_HYBRID_SEARCH` needs no restart.
+
 ## Phase 1 rollback
 Set `SAGE_HYBRID_SEARCH=off` (server) and revert the one client file. The `text_tsv` column and GIN index are inert and can stay.

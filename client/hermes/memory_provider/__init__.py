@@ -35,6 +35,16 @@ ENV_FILE = Path.home() / ".hermes" / "sage.env"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 EMBEDDING_DIM = 384
 
+# NapMem Phase 1: budgeted prefetch (whole facts, not 200-char truncations)
+PREFETCH_TOTAL_BUDGET = 4000   # max total characters of fact text injected per turn
+PREFETCH_FACT_CAP = 1200       # max characters from any single fact
+# Facts below this similarity are noise (baseline: every negative query returned
+# spurious hits). Keyword-only hybrid hits arrive with score=None and are kept —
+# an exact-term match is evidence regardless of vector distance.
+PREFETCH_SIMILARITY_FLOOR = 0.55
+PREFETCH_RECENT_MESSAGES = 6   # recent episodic messages appended for recency
+PREFETCH_MESSAGE_CAP = 200     # chars per message line
+
 
 def _load_env() -> dict:
     cfg = {}
@@ -79,6 +89,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
         self._cfg = None
         self._agent_id = "hermes"
         self._embed_model = None
+        # Set by Phase 2a episodic dual-write; scopes /memory/context recency
+        # to this session's conversation when present.
+        self._conversation_id: str | None = None
 
     def _ensure_embed_model(self):
         """Lazy-load sentence-transformers model once."""
@@ -120,18 +133,50 @@ class SagePostgresMemoryProvider(MemoryProvider):
             return ""
         try:
             embedding = self._embed(query)
-            data = _request(self._cfg, "POST", "/api/v1/memory/search", {
+            body: Dict[str, Any] = {
+                # query text enables server-side hybrid FTS (SAGE_HYBRID_SEARCH)
+                "query": query[:4096],
                 "embedding": embedding,
                 "top_k": 5,
-                "return_embeddings": False,
-            })
-            results = data.get("results", [])
-            if not results:
-                return ""
-            lines = ["## SAGE Memory Context\n"]
-            for r in results:
-                lines.append(f"- {r['text'][:200]} (src: {r.get('source','unknown')})")
-            return "\n".join(lines)
+            }
+            if self._conversation_id:
+                body["conversation_id"] = self._conversation_id
+            data = _request(self._cfg, "POST", "/api/v1/memory/context", body)
+
+            parts: List[str] = []
+
+            # Facts: similarity floor, then whole-fact budgeted formatting.
+            # Dropping a whole lower-ranked fact beats truncating mid-sentence.
+            kept = [
+                f for f in data.get("facts", [])
+                if f.get("score") is None or f["score"] >= PREFETCH_SIMILARITY_FLOOR
+            ]
+            if kept:
+                lines = ["## SAGE Memory Context\n"]
+                remaining = PREFETCH_TOTAL_BUDGET
+                for f in kept:
+                    text = (f.get("text") or "")[:PREFETCH_FACT_CAP]
+                    if not text or len(text) > remaining:
+                        continue
+                    lines.append(
+                        f"- [{f.get('fact_type', '?')}] {text} (src: {f.get('source', 'unknown')})"
+                    )
+                    remaining -= len(text)
+                if len(lines) > 1:
+                    parts.append("\n".join(lines))
+
+            # Recency: recent episodic messages (session-scoped when a
+            # conversation_id exists, else profile-global).
+            recent = data.get("messages", [])[-PREFETCH_RECENT_MESSAGES:]
+            msg_lines = []
+            for m in recent:
+                content = " ".join((m.get("content") or "").split())[:PREFETCH_MESSAGE_CAP]
+                if content:
+                    msg_lines.append(f"- {m.get('role', '?')}: {content}")
+            if msg_lines:
+                parts.append("\n".join(["## Recent Conversation\n"] + msg_lines))
+
+            return "\n\n".join(parts)
         except Exception as exc:
             logger.debug("SAGE prefetch failed: %s", exc)
             return ""

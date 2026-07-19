@@ -353,6 +353,112 @@ def _search_hit(row: asyncpg.Record) -> dict:
     }
 
 
+# ── Hybrid retrieval (NapMem Phase 1) ──────────────────────────────────────
+
+RRF_K = 60  # standard reciprocal-rank-fusion constant; same value the NapMem paper uses
+
+
+def _hybrid_enabled() -> bool:
+    # Read per call (not at import) so ops can flip the flag without a code
+    # change and tests can monkeypatch the env.
+    return os.getenv("SAGE_HYBRID_SEARCH", "off").strip().lower() == "on"
+
+
+async def _vector_rows(
+    conn: asyncpg.Connection,
+    embedding: list[float],
+    fact_type,
+    limit: int,
+) -> list[dict]:
+    """Vector arm: pgvector cosine top-N as plain dicts (distance None if non-finite)."""
+    params: list = [embedding]
+    query = (
+        "SELECT f.id, f.text, fe.embedding <=> $1 AS distance,\n"
+        "       f.fact_type, f.source\n"
+        "FROM facts f\n"
+        "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
+    )
+    if fact_type:
+        params.append(fact_type.value)
+        query += "WHERE f.fact_type = $2\n"
+    else:
+        query += "WHERE TRUE\n"
+    params.append(limit)
+    query += "ORDER BY fe.embedding <=> $1\n"
+    query += "LIMIT $" + str(len(params)) + "\n"
+    rows = await conn.fetch(query, *params)
+    return [
+        {
+            "id": str(r["id"]),
+            "text": r["text"],
+            # zero-norm stored vectors also yield NaN; JSON has no NaN
+            "distance": float(r["distance"]) if math.isfinite(r["distance"]) else None,
+            "fact_type": r["fact_type"],
+            "source": r["source"],
+        }
+        for r in rows
+    ]
+
+
+async def _keyword_rows(
+    conn: asyncpg.Connection,
+    query_text: str,
+    fact_type,
+    limit: int,
+) -> list[dict]:
+    """Keyword arm: Postgres FTS over facts.text_tsv, ranked by ts_rank.
+
+    websearch_to_tsquery never raises on user input (unlike to_tsquery)."""
+    params: list = [query_text]
+    query = (
+        "SELECT f.id, f.text, f.fact_type, f.source\n"
+        "FROM facts f\n"
+        "WHERE f.text_tsv @@ websearch_to_tsquery('english', $1)\n"
+    )
+    if fact_type:
+        params.append(fact_type.value)
+        query += "AND f.fact_type = $2\n"
+    params.append(limit)
+    query += "ORDER BY ts_rank(f.text_tsv, websearch_to_tsquery('english', $1)) DESC\n"
+    query += "LIMIT $" + str(len(params)) + "\n"
+    rows = await conn.fetch(query, *params)
+    return [
+        {
+            "id": str(r["id"]),
+            "text": r["text"],
+            "distance": None,  # keyword-only hit; no vector distance
+            "fact_type": r["fact_type"],
+            "source": r["source"],
+        }
+        for r in rows
+    ]
+
+
+def _rrf_merge(vector_rows: list[dict], keyword_rows: list[dict], top_k: int) -> list[dict]:
+    """Reciprocal-rank fusion over two ranked arms. Pure function (unit-tested).
+
+    Rank-only fusion — cosine distance and ts_rank live on incomparable scales,
+    so no score normalization or weights. When an id appears in both arms, the
+    distance-bearing (vector) row is kept so callers can compute a score."""
+    scores: dict[str, float] = {}
+    best: dict[str, dict] = {}
+    for rows in (vector_rows, keyword_rows):
+        for i, row in enumerate(rows):
+            rid = row["id"]
+            scores[rid] = scores.get(rid, 0.0) + 1.0 / (RRF_K + i + 1)
+            if rid not in best or (
+                best[rid].get("distance") is None and row.get("distance") is not None
+            ):
+                best[rid] = row
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    return [best[rid] for rid in ranked[:top_k]]
+
+
+def _hybrid_pool_k(top_k: int) -> int:
+    # Deeper per-arm pool fuses better; cap respects the top_k <= 50 contract.
+    return min(top_k * 4, 50)
+
+
 async def get_pool() -> asyncpg.Pool:
     """Return the application-level asyncpg pool."""
     if _pool is None:
@@ -610,36 +716,29 @@ async def memory_search(request: Request, req: SearchRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="embedding must be finite and non-zero (cosine distance undefined)",
         )
+    hybrid = _hybrid_enabled() and bool(req.query)
+    pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
     async with db_transaction(profile_id) as conn:
-        await _tune_hnsw_ef_search(conn, req.top_k)
-        params: list = [req.embedding]
-        query = (
-            "SELECT f.id, f.text, fe.embedding <=> $1 AS distance,\n"
-            "       f.fact_type, f.source\n"
-            "FROM facts f\n"
-            "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
+        await _tune_hnsw_ef_search(conn, pool_k)
+        vec_rows = await _vector_rows(conn, req.embedding, req.fact_type, pool_k)
+        kw_rows = (
+            await _keyword_rows(conn, req.query, req.fact_type, pool_k) if hybrid else []
         )
-        if req.fact_type:
-            params.append(req.fact_type.value)
-            query += "WHERE f.fact_type = $2\n"
-        else:
-            query += "WHERE TRUE\n"
-        params.append(req.top_k)
-        query += "ORDER BY fe.embedding <=> $1\n"
-        query += "LIMIT $" + str(len(params)) + "\n"
-        rows = await conn.fetch(query, *params)
 
+    merged = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
     return {
         "results": [
             {
-                "id": str(r["id"]),
-                "text": r["text"],
-                # zero-norm stored vectors also yield NaN; JSON has no NaN
-                "distance": float(r["distance"]) if math.isfinite(r["distance"]) else None,
-                "fact_type": r["fact_type"],
-                "source": r["source"],
+                "id": m["id"],
+                "text": m["text"],
+                "distance": m["distance"],
+                # score is None for keyword-only hits (no vector distance) —
+                # clients treat None as "keep" (exact-term evidence)
+                "score": _similarity_score(m["distance"]) if m["distance"] is not None else None,
+                "fact_type": m["fact_type"],
+                "source": m["source"],
             }
-            for r in rows
+            for m in merged
         ]
     }
 
@@ -830,18 +929,13 @@ async def memory_context(request: Request, req: SearchRequest):
         else None
     )
 
+    hybrid = _hybrid_enabled() and bool(req.query)
+    pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
     async with db_transaction(profile_id) as conn:
-        await _tune_hnsw_ef_search(conn, req.top_k)
-        fact_rows = await conn.fetch(
-            """
-            SELECT f.id, f.text, fe.embedding <=> $1 AS distance,
-                   f.fact_type, f.source
-            FROM facts f
-            JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
-            ORDER BY fe.embedding <=> $1
-            LIMIT $2
-            """,
-            req.embedding, req.top_k,
+        await _tune_hnsw_ef_search(conn, pool_k)
+        vec_rows = await _vector_rows(conn, req.embedding, None, pool_k)
+        kw_rows = (
+            await _keyword_rows(conn, req.query, None, pool_k) if hybrid else []
         )
 
         # Recent messages (last 20). Scoped to one conversation when the caller
@@ -873,16 +967,18 @@ async def memory_context(request: Request, req: SearchRequest):
                 profile_id,
             )
 
+    fact_items = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
     return {
         "facts": [
             {
-                "fact_id": str(r["id"]),
-                "text": r["text"],
-                "distance": float(r["distance"]),
-                "score": _similarity_score(float(r["distance"])),
-                "fact_type": r["fact_type"],
+                "fact_id": m["id"],
+                "text": m["text"],
+                "distance": m["distance"],
+                "score": _similarity_score(m["distance"]) if m["distance"] is not None else None,
+                "fact_type": m["fact_type"],
+                "source": m["source"],
             }
-            for r in fact_rows
+            for m in fact_items
         ],
         "messages": [
             {
