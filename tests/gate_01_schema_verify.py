@@ -102,6 +102,16 @@ async def verify_schema() -> bool:
         assert ok, "facts.status missing (NapMem 10_records.sql)"
         print("  [OK] facts.status column (NapMem)")
 
+        ok = await conn.fetchval(
+            """
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid = to_regclass('public.consolidation_state')
+              AND attname = 'last_message_id' AND NOT attisdropped
+            """
+        )
+        assert ok, "consolidation_state.last_message_id missing (NapMem 13_checkpoint_message_id.sql)"
+        print("  [OK] consolidation_state.last_message_id column (NapMem)")
+
         for fn in ("lookup_profile_by_name", "profile_exists", "create_sage_profile", "list_profile_ids"):
             ok = await conn.fetchval(
                 "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid "

@@ -91,18 +91,26 @@ class CycleStats:
     errors: int = 0
 
 
-async def _load_checkpoint(conn: asyncpg.Connection, profile_id: str) -> datetime:
+async def _load_checkpoint(conn: asyncpg.Connection, profile_id: str) -> tuple[datetime, uuid.UUID]:
     await conn.execute(
         "INSERT INTO consolidation_state (profile_id) VALUES ($1) ON CONFLICT DO NOTHING",
         profile_id,
     )
-    return await conn.fetchval(
-        "SELECT last_message_created_at FROM consolidation_state WHERE profile_id = $1",
+    row = await conn.fetchrow(
+        "SELECT last_message_created_at, last_message_id FROM consolidation_state WHERE profile_id = $1",
         profile_id,
     )
+    since_id = row["last_message_id"] if row and row["last_message_id"] else uuid.UUID(int=0)
+    since_ts = row["last_message_created_at"] if row else datetime.fromtimestamp(0, tz=timezone.utc)
+    return since_ts, since_id
 
 
-async def _fetch_new_turns(conn: asyncpg.Connection, profile_id: str, since: datetime) -> list[Turn]:
+async def _fetch_new_turns(
+    conn: asyncpg.Connection,
+    profile_id: str,
+    since: datetime,
+    since_id: uuid.UUID,
+) -> list[Turn]:
     """Pair consecutive user->assistant messages per conversation.
 
     Unpaired trailing user messages are deferred (the reply may not be written
@@ -112,12 +120,14 @@ async def _fetch_new_turns(conn: asyncpg.Connection, profile_id: str, since: dat
         """
         SELECT m.id, m.conversation_id, m.role, m.content, m.created_at
         FROM messages m
-        WHERE m.profile_id = $1 AND m.created_at > $2 AND m.created_at < $3
+        WHERE m.profile_id = $1
+          AND (m.created_at > $2 OR (m.created_at = $2 AND m.id > $3))
+          AND m.created_at < $4
           AND m.role IN ('user', 'assistant') AND m.content IS NOT NULL
-        ORDER BY m.conversation_id, m.created_at
-        LIMIT $4
+        ORDER BY m.conversation_id, m.created_at, m.id
+        LIMIT $5
         """,
-        profile_id, since, cutoff, TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE * 2,
+        profile_id, since, since_id, cutoff, TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE * 2,
     )
     return _pair_turns(rows)
 
@@ -546,8 +556,8 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
         # transactions with the tenant re-set.
         async with conn.transaction():
             await set_tenant(conn, profile_id)
-            since = await _load_checkpoint(conn, profile_id)
-            turns = await _fetch_new_turns(conn, profile_id, since)
+            since_ts, since_id = await _load_checkpoint(conn, profile_id)
+            turns = await _fetch_new_turns(conn, profile_id, since_ts, since_id)
             recent = await _recent_records(conn, profile_id)
 
         for i in range(0, min(len(turns), TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE), TURN_BATCH_SIZE):
@@ -564,16 +574,21 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
                     action = await reconcile_record(conn, llm, embedder, profile_id, rec)
                     stats.actions[action] += 1
                 new_facts = stats.actions["stored"] + stats.actions["updated"] + stats.actions["merged"]
+                last_turn = max(batch, key=lambda t: (t.created_at, uuid.UUID(t.assistant_msg_id)))
                 await conn.execute(
                     """
                     UPDATE consolidation_state SET
                         last_message_created_at = $1,
-                        records_since_topic_update = records_since_topic_update + $2,
-                        records_since_profile_update = records_since_profile_update + $2,
+                        last_message_id = $2,
+                        records_since_topic_update = records_since_topic_update + $3,
+                        records_since_profile_update = records_since_profile_update + $3,
                         updated_at = NOW()
-                    WHERE profile_id = $3
+                    WHERE profile_id = $4
                     """,
-                    max(t.created_at for t in batch), len(records), profile_id,
+                    last_turn.created_at,
+                    uuid.UUID(last_turn.assistant_msg_id),
+                    len(records),
+                    profile_id,
                 )
             stats.turns += len(batch)
             stats.extracted += len(records)

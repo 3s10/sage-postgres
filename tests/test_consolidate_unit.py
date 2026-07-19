@@ -102,3 +102,17 @@ class TestExtractValidation:
             return {"records": []}
         extract_records(llm, [_turn()], ["known fact one"])
         assert "known fact one" in seen["user"]
+
+
+class TestCheckpointCursor:
+    def test_last_turn_tiebreak_by_assistant_msg_id(self):
+        import uuid as uuid_mod
+        from sage_consolidate import Turn
+
+        ts = datetime(2026, 7, 19, 12, 0, 0, tzinfo=timezone.utc)
+        batch = [
+            Turn("u1", "00000000-0000-4000-8000-000000000001", "a", "b", ts),
+            Turn("u2", "00000000-0000-4000-8000-000000000002", "c", "d", ts),
+        ]
+        last = max(batch, key=lambda t: (t.created_at, uuid_mod.UUID(t.assistant_msg_id)))
+        assert last.assistant_msg_id == "00000000-0000-4000-8000-000000000002"
