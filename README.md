@@ -59,6 +59,7 @@ Agent VMs → nginx (TLS 1.3, :8743) → FastAPI (:8744, loopback) → PostgreSQ
 | **[docs/napmem/RUNBOOK.md](docs/napmem/RUNBOOK.md)** | NapMem production rollout checklist |
 | **[docs/napmem/JUNIOR_DEV_FULL_GUIDE.md](docs/napmem/JUNIOR_DEV_FULL_GUIDE.md)** | **NapMem fix handoff** — full guide for implementers |
 | **[docs/napmem/JUNIOR_DEV_TASKS.md](docs/napmem/JUNIOR_DEV_TASKS.md)** | NapMem fix task checklist |
+| **[docs/napmem/ADVERSARIAL_REVIEW.md](docs/napmem/ADVERSARIAL_REVIEW.md)** | Latest NapMem code/doc audit |
 
 ---
 

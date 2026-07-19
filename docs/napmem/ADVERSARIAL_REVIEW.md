@@ -185,6 +185,7 @@ Related to C1. Even after manual migration on production, CI green does not prov
 
 | File | Purpose |
 |---|---|
+| [`JUNIOR_DEV_FULL_GUIDE.md`](JUNIOR_DEV_FULL_GUIDE.md) | **Primary handoff for implementers** |
 | [`FIX_PLAN.md`](FIX_PLAN.md) | Per-issue verify → fix → done → test |
 | [`SECURITY_REVIEW.md`](SECURITY_REVIEW.md) | Threat-model findings and remediations |
 | [`RUNBOOK.md`](RUNBOOK.md) | Deployment order (resume at Step 3) |

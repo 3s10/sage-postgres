@@ -4,6 +4,8 @@
 **Repo:** `3s10/sage-postgres` @ `bc3c2d5`  
 **Source:** [`ADVERSARIAL_REVIEW.md`](ADVERSARIAL_REVIEW.md), [`SECURITY_REVIEW.md`](SECURITY_REVIEW.md)
 
+> **Implementers:** use [`JUNIOR_DEV_FULL_GUIDE.md`](JUNIOR_DEV_FULL_GUIDE.md) as the primary handoff document.
+
 Each item follows: **verify → fix → definition of done → test**.
 
 Priority order: **P0 blockers** (C1–C3, S-H1) → **P1 before worker/tools** (C2 alt, I1–I6, S-H2) → **P2 CI/docs** (I7–I8, D*).
