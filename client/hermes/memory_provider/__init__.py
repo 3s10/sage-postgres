@@ -161,7 +161,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
         self._conversation_id: str | None = None
         self._session_id: str = ""
         self._profile_doc: str = ""
-        self._profile_doc_fetched_at: float = 0.0
+        # None = never fetched. A 0.0 sentinel breaks on freshly booted hosts,
+        # where time.monotonic() itself is < PROFILE_DOC_TTL_S (caught by CI).
+        self._profile_doc_fetched_at: float | None = None
         self._tool_calls_this_turn: int = 0
         self._tool_handlers = {
             "sage_search_memory": self._tool_search_memory,
@@ -221,7 +223,10 @@ class SagePostgresMemoryProvider(MemoryProvider):
 
     def _get_profile_doc(self) -> str:
         """Phase 3: TTL-cached global profile doc; failures return last cached."""
-        if time.monotonic() - self._profile_doc_fetched_at < PROFILE_DOC_TTL_S:
+        if (
+            self._profile_doc_fetched_at is not None
+            and time.monotonic() - self._profile_doc_fetched_at < PROFILE_DOC_TTL_S
+        ):
             return self._profile_doc
         try:
             data = _request(self._cfg, "GET", "/api/v1/profile/doc")
