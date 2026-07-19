@@ -31,7 +31,7 @@ def test_stats_shape_and_consistency(client, auth_headers):
         "embeddings",
         "conversations",
         "messages",
-        "database_size_total",
+        "profile_storage_bytes",
         "server_version",
     }
     assert data["facts"]["total"] == sum(data["facts"]["by_type"].values())
