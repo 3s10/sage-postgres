@@ -1,5 +1,7 @@
 # NapMem Fix Tasks — Junior Developer Guide
 
+> **Start here for the full handoff:** [`JUNIOR_DEV_FULL_GUIDE.md`](JUNIOR_DEV_FULL_GUIDE.md) — background, architecture, step-by-step fixes, verification, troubleshooting.
+
 **Read first:** [`ADVERSARIAL_REVIEW.md`](ADVERSARIAL_REVIEW.md) (what's wrong), [`FIX_PLAN.md`](FIX_PLAN.md) (verify/fix/test per item).
 
 Each task below is one pull request. Work **top to bottom** — later tasks depend on earlier ones.
@@ -13,9 +15,9 @@ Each task below is one pull request. Work **top to bottom** — later tasks depe
 | 3 | [#15](https://github.com/3s10/sage-postgres/pull/15) | #9 | Worker — after #14 |
 | 4 | [#16](https://github.com/3s10/sage-postgres/pull/16) | #10 | Conversation ensure — after #14 |
 | 5 | [#18](https://github.com/3s10/sage-postgres/pull/18) | #12 | P1 improvements — after #14 |
-| — | (future) | [#13](https://github.com/3s10/sage-postgres/issues/13) | Checkpoint tie-break — optional |
+| 6 | [#19](https://github.com/3s10/sage-postgres/pull/19) | #13 | Checkpoint tie-break — after #15 |
 
-After #14 merges, rebase PRs #15/#16/#18 onto `main` and retarget base branch from `fix/napmem-schema-ci` to `main`.
+After #14 merges, rebase PRs #15/#16/#18/#19 onto `main` and retarget base branch from stacked branches to `main`.
 
 **Branch naming:** `fix/napmem-<short-name>` (e.g. `fix/napmem-schema-ci`)
 
@@ -227,7 +229,7 @@ def test_auth_failure_uses_x_forwarded_for(client):
 
 ---
 
-## Task 5 — Checkpoint message-id tie-break (I1) · [#13](https://github.com/3s10/sage-postgres/issues/13)
+## Task 5 — Checkpoint message-id tie-break (I1) · [#13](https://github.com/3s10/sage-postgres/issues/13) · [PR #19](https://github.com/3s10/sage-postgres/pull/19)
 
 **Files:** `schema/10_records.sql` (or new migration `12` if 10 already deployed everywhere — prefer additive column in new `12_checkpoint_message_id.sql`), `sage_consolidate.py`
 

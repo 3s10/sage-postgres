@@ -57,7 +57,8 @@ Agent VMs → nginx (TLS 1.3, :8743) → FastAPI (:8744, loopback) → PostgreSQ
 | **[docs/MIGRATION.md](docs/MIGRATION.md)** | v1 SQLite → v2 PostgreSQL |
 | **[docs/napmem/PRD.md](docs/napmem/PRD.md)** | NapMem memory pyramid restructure — PRD and phase specs |
 | **[docs/napmem/RUNBOOK.md](docs/napmem/RUNBOOK.md)** | NapMem production rollout checklist |
-| **[docs/napmem/ADVERSARIAL_REVIEW.md](docs/napmem/ADVERSARIAL_REVIEW.md)** | Latest NapMem code/doc audit |
+| **[docs/napmem/JUNIOR_DEV_FULL_GUIDE.md](docs/napmem/JUNIOR_DEV_FULL_GUIDE.md)** | **NapMem fix handoff** — full guide for implementers |
+| **[docs/napmem/JUNIOR_DEV_TASKS.md](docs/napmem/JUNIOR_DEV_TASKS.md)** | NapMem fix task checklist |
 
 ---
 
