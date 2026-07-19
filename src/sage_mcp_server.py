@@ -442,14 +442,17 @@ async def _keyword_rows(
     websearch_to_tsquery never raises on user input (unlike to_tsquery)."""
     params: list = [query_text]
     query = (
+        "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS tsq)\n"
         "SELECT f.id, f.text, f.fact_type, f.source\n"
-        "FROM facts f\n"
-        "WHERE f.text_tsv @@ websearch_to_tsquery('english', $1)\n"
+        "FROM facts f, q\n"
+        "WHERE f.text_tsv @@ q.tsq\n"
     )
     query += "AND " + _fact_conditions(fact_type, params) + "\n"
     params.append(limit)
-    query += "ORDER BY ts_rank(f.text_tsv, websearch_to_tsquery('english', $1)) DESC\n"
-    query += "LIMIT $" + str(len(params)) + "\n"
+    query += (
+        "ORDER BY ts_rank(f.text_tsv, q.tsq) DESC\n"
+        "LIMIT $" + str(len(params)) + "\n"
+    )
     rows = await conn.fetch(query, *params)
     return [
         {
