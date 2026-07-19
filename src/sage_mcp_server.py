@@ -1040,6 +1040,9 @@ async def memory_retrieve(request: Request, fact_id: str):
         "source": row["source"],
         "confidence": float(row["confidence"]),
         "metadata": row["metadata"],
+        "status": row.get("status", "active"),
+        "superseded_by": str(row["superseded_by"]) if row.get("superseded_by") else None,
+        "source_message_ids": [str(x) for x in (row.get("source_message_ids") or [])],
         "created_at": row["created_at"].isoformat() if row["created_at"] else None,
     }
 

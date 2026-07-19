@@ -288,7 +288,10 @@ async def reconcile_record(conn, llm, embedder, profile_id: str, record: dict) -
         if isinstance(verdict, dict) else None
 
     # The LLM proposes; the code disposes. Anything malformed becomes `store`.
-    if action == "skip" and target:
+    if action == "skip":
+        if target:
+            return "skipped"
+        logger.warning("skip without resolvable target_id; not storing duplicate")
         return "skipped"
     if action == "update" and target:
         new_id = await _store_record(conn, profile_id, record["text"], record["type"],
@@ -460,7 +463,7 @@ async def update_topic_tracks(conn, llm, profile_id: str) -> dict:
     return stats
 
 
-async def refresh_profile_doc(conn, llm, profile_id: str) -> None:
+async def refresh_profile_doc(conn, llm, profile_id: str) -> bool:
     """Failed refresh keeps the old doc — same policy as the paper."""
     current = await conn.fetchval(
         "SELECT profile_doc FROM profiles WHERE id = $1", profile_id
@@ -488,16 +491,17 @@ async def refresh_profile_doc(conn, llm, profile_id: str) -> None:
         )
     except LlmError as exc:
         logger.warning("profile refresh LLM failed; keeping old doc: %s", exc)
-        return
+        return False
     doc = (out.get("profile_doc") or "").strip() if isinstance(out, dict) else ""
     if not doc:
         logger.warning("profile refresh returned empty; keeping old doc")
-        return
+        return False
     doc = guard_text(_truncate_sentence(doc, PROFILE_DOC_BUDGET), field="profile_doc")
     await conn.execute(
         "UPDATE profiles SET profile_doc = $1, profile_doc_updated_at = NOW() WHERE id = $2",
         doc, profile_id,
     )
+    return True
 
 
 async def _maybe_update_upper_layers(conn, llm, profile_id: str) -> None:
@@ -523,12 +527,13 @@ async def _maybe_update_upper_layers(conn, llm, profile_id: str) -> None:
     if row["records_since_profile_update"] >= PROFILE_UPDATE_THRESHOLD:
         async with conn.transaction():
             await set_tenant(conn, profile_id)
-            await refresh_profile_doc(conn, llm, profile_id)
-            await conn.execute(
-                "UPDATE consolidation_state SET records_since_profile_update = 0, "
-                "updated_at = NOW() WHERE profile_id = $1",
-                profile_id,
-            )
+            updated = await refresh_profile_doc(conn, llm, profile_id)
+            if updated:
+                await conn.execute(
+                    "UPDATE consolidation_state SET records_since_profile_update = 0, "
+                    "updated_at = NOW() WHERE profile_id = $1",
+                    profile_id,
+                )
 
 
 async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict:
