@@ -11,6 +11,7 @@ REQUIRED_EXTENSIONS = ["vector"]
 REQUIRED_TABLES = [
     "profiles", "nodes", "edges", "facts", "fact_embeddings_384",
     "conversations", "messages", "message_attachments", "feedback", "migration_state",
+    "consolidation_state", "topic_tracks",
 ]
 REQUIRED_INDEXES = [
     "idx_fact_embeddings_384_hnsw",
@@ -21,6 +22,7 @@ REQUIRED_INDEXES = [
 RLS_FORCE_TABLES = [
     "nodes", "edges", "facts", "fact_embeddings_384",
     "conversations", "messages", "message_attachments", "feedback",
+    "consolidation_state", "topic_tracks",
 ]
 RLS_ENABLE_ONLY_TABLES = ["profiles"]
 
@@ -89,6 +91,16 @@ async def verify_schema() -> bool:
         )
         assert ok, "migration_state.profile_id missing (per-profile checkpoints)"
         print("  [OK] migration_state.profile_id column")
+
+        ok = await conn.fetchval(
+            """
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid = to_regclass('public.facts')
+              AND attname = 'status' AND NOT attisdropped
+            """
+        )
+        assert ok, "facts.status missing (NapMem 10_records.sql)"
+        print("  [OK] facts.status column (NapMem)")
 
         for fn in ("lookup_profile_by_name", "profile_exists", "create_sage_profile"):
             ok = await conn.fetchval(
