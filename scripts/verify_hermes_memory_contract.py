@@ -26,6 +26,7 @@ REQUIRED_METHODS = (
 )
 
 PHASE4_DISPATCH_CANDIDATES = (
+    "handle_tool_call",
     "execute_tool",
     "run_tool",
     "handle_tool",
