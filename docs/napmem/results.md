@@ -92,3 +92,22 @@ All adversarial-review findings fixed, merged, and deployed. Issues #8–#13 clo
 CI green on `main` as of `1374cfd`. Deployment verified: migrations 09–13 applied, `sage-mcp.service` healthy, both agents on the merged provider, Linux gateway restarted.
 
 **Project status:** all engineering complete. Next action is human-gated: RUNBOOK Step 3 (extraction spike) after a day or two of dual-write episodic data.
+
+---
+
+## Adversarial review Round 2 — 2026-07-19 (@ `97c9a99`)
+
+Full write-up: [`ADVERSARIAL_REVIEW_R2.md`](ADVERSARIAL_REVIEW_R2.md), remediation: [`FIX_PLAN_R2.md`](FIX_PLAN_R2.md).
+
+**Verdict: REQUEST CHANGES** — 2 high (schema grants on fresh install), 7 medium, 2 low.
+
+| Priority | IDs | PRs |
+|---|---|---|
+| P0 | R-S1, R-S2 | #23 |
+| P1 | R-S3–R-S5, R-R1, R-R3/R-R4 | #24–#27, #29 |
+| P2 | R-R2, R-R5 | #28, #31 |
+| P3 | R-E1 | #30 |
+
+**Junior dev handoff:** [`JUNIOR_DEV_FULL_GUIDE_R2.md`](JUNIOR_DEV_FULL_GUIDE_R2.md)
+
+**Production note:** After #23 merges, run `psql $SAGE_SCHEMA_DSN -f schema/14_napmem_grants.sql` on the live host.

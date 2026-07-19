@@ -1,10 +1,12 @@
 # NapMem Fix Plan
 
 **Date:** 2026-07-19  
-**Repo:** `3s10/sage-postgres` @ `bc3c2d5`  
+**Repo:** `3s10/sage-postgres` @ `bc3c2d5` (Round 1 — **COMPLETE**)  
+**Round 2 fixes:** see [`FIX_PLAN_R2.md`](FIX_PLAN_R2.md) (PRs #23–#31)  
 **Source:** [`ADVERSARIAL_REVIEW.md`](ADVERSARIAL_REVIEW.md), [`SECURITY_REVIEW.md`](SECURITY_REVIEW.md)
 
-> **Implementers:** use [`JUNIOR_DEV_FULL_GUIDE.md`](JUNIOR_DEV_FULL_GUIDE.md) as the primary handoff document.
+> **Implementers:** Round 1 → [`JUNIOR_DEV_FULL_GUIDE.md`](JUNIOR_DEV_FULL_GUIDE.md) (complete).  
+> **Round 2 → [`JUNIOR_DEV_FULL_GUIDE_R2.md`](JUNIOR_DEV_FULL_GUIDE_R2.md)**
 
 Each item follows: **verify → fix → definition of done → test**.
 
