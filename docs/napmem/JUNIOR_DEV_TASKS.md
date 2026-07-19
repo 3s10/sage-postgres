@@ -4,6 +4,19 @@
 
 Each task below is one pull request. Work **top to bottom** — later tasks depend on earlier ones.
 
+## Merge order
+
+| Order | PR | Issue | Notes |
+|---|---|---|---|
+| 1 | [#14](https://github.com/3s10/sage-postgres/pull/14) | #8 | Schema + CI — merge first |
+| 2 | [#17](https://github.com/3s10/sage-postgres/pull/17) | #11 | Auth IP — independent, can merge anytime |
+| 3 | [#15](https://github.com/3s10/sage-postgres/pull/15) | #9 | Worker — after #14 |
+| 4 | [#16](https://github.com/3s10/sage-postgres/pull/16) | #10 | Conversation ensure — after #14 |
+| 5 | [#18](https://github.com/3s10/sage-postgres/pull/18) | #12 | P1 improvements — after #14 |
+| — | (future) | [#13](https://github.com/3s10/sage-postgres/issues/13) | Checkpoint tie-break — optional |
+
+After #14 merges, rebase PRs #15/#16/#18 onto `main` and retarget base branch from `fix/napmem-schema-ci` to `main`.
+
 **Branch naming:** `fix/napmem-<short-name>` (e.g. `fix/napmem-schema-ci`)
 
 **Before every PR:**
