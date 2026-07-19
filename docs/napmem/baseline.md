@@ -29,35 +29,45 @@ python scripts/bench_memory.py --mode prefetch --iterations 100
 
 ## Retrieval quality (`eval_retrieval.py`)
 
-Starter golden set (`scripts/golden_queries.jsonl`, n=8). **Expand with Tristen-curated queries** before treating hit@5 as authoritative — several entries are placeholders not yet backed by stored facts.
+**Golden set v2** (`scripts/golden_queries.jsonl`, n=34, captured 2026-07-19). Curated against facts confirmed present in the live store (probed via `/memory/search` before writing queries). Covers GRC (NIST 800-171 / CMMC / ISO 27001 / CISM / SIEM), the Omada network, the SAGE server host, Lemonade model config, and the SDR bridge, across all five categories. **This is the authoritative baseline for Phase 5 comparison.**
+
+> The earlier n=8 starter-set run (`hit@5=0.250`, superseded) contained placeholder queries not backed by stored facts; do not compare against it.
 
 | Category | n | hit@5 | precision@5 | MRR | empty-correct |
 |---|---|---|---|---|---|
-| exact | 2 | 0.50 | 0.50 | 0.50 | — |
-| paraphrase | 2 | 0.50 | 0.10 | 0.10 | — |
-| negative | 1 | 0.00 | 0.00 | 0.00 | 0.00 |
-| event_vs_preference | 2 | 0.00 | 0.00 | 0.00 | 0.00 |
-| recency | 1 | 0.00 | 0.00 | 0.00 | 0.00 |
-| **overall** | **8** | **0.25** | **0.15** | **0.15** | **0.00** |
+| exact | 8 | 0.50 | 0.33 | 0.50 | — |
+| paraphrase | 15 | 0.73 | 0.23 | 0.52 | — |
+| negative | 5 | 0.00 | 0.00 | 0.00 | 0.00 |
+| event_vs_preference | 4 | 0.50 | 0.30 | 0.50 | 0.00 |
+| recency | 2 | 0.50 | 0.20 | 0.17 | 0.00 |
+| **overall** | **34** | **0.53** | **0.22** | **0.42** | **0.00** |
 
-Eval latency (search only): p50 **61 ms**, p95 **66 ms**
+Eval latency (search only): p50 **53 ms**, p95 **76 ms**
 
-Raw JSON: `baseline-retrieval.json`
+Raw JSON: `baseline-retrieval.json`. Summary line: `hit@5=0.529 n=34 p50=53ms p95=76ms precision@5=0.224 mrr=0.418`
 
-### Per-query results
+### Failures (13/34) and which phase should fix each
 
-| Query | Category | Result |
+| Query | Category | Expected fix |
 |---|---|---|
-| What is the SAGE memory service backed by? | paraphrase | FAIL |
-| sage-postgres | exact | PASS |
-| What is my pet iguana's name? | negative | FAIL (returned hits — should be empty) |
-| What embedding model does SAGE use? | exact | FAIL |
-| How does Hermes connect to long-term memory? | paraphrase | PASS |
-| Did I attend a salsa fundraiser? | event_vs_preference | FAIL |
-| Do I love salsa dancing? | event_vs_preference | FAIL (empty-correct fail — got hits) |
-| What did we decide in the last turn? | recency | FAIL (vector-only; no episodic path yet) |
+| CMMC 2.0 physical access devices control | exact | Phase 1 hybrid FTS (`PhysicalAccessDevices` token) |
+| qwen3.5-4b-FLM | exact | Phase 1 hybrid FTS (exact model ID; paraphrase form of same fact PASSES) |
+| sage-mcp.service port | exact | Phase 1 hybrid FTS (`8744`) |
+| LM Studio port 1234 | exact | Phase 1 hybrid FTS |
+| What is the SAGE memory service backed by? | paraphrase | Phase 2 typed records (buried under turn-blob noise) |
+| What framework did we generate security policies for? | paraphrase | Phase 1 hybrid + Phase 2 records |
+| How do agents on the Linux box connect to the memory service? | paraphrase | Phase 2 records |
+| What embedding model does SAGE use? | paraphrase | Phase 2 (fact not yet stored — extraction should capture it) |
+| All 5 negative queries | negative | Phase 1 Task 1.4 similarity floor (server returns top-k unconditionally) |
+| What is my favorite LLM? / Do I love salsa dancing? | event_vs_preference | Phase 1 Task 1.4 floor + Phase 2 typed extraction |
+| What did we decide in the last turn? | recency | Phase 1 Task 1.3 context path (episodic recency) |
 
-Summary line: `hit@5=0.250 n=8 p50=61ms p95=66ms precision@5=0.150 mrr=0.150`
+### Baseline failure-mode summary
+
+1. **Every negative query fails** — the server has no similarity threshold, so top-k always returns *something*. `empty-correct = 0.00` across the board is the single clearest Phase 1 target (Task 1.4).
+2. **Exact identifiers split 50/50** — vector-only search finds some IDs, misses others (`qwen3.5-4b-FLM` fails as an exact query while its paraphrase passes). Classic FTS gap (Task 1.2).
+3. **Paraphrase is the strongest category (0.73)** — MiniLM does its job when a real fact exists; the misses are noise-burial (turn blobs outranking real facts) which Phase 2 addresses.
+4. **Recency splits** — semantic "recent change" works when a fact exists; true session recency needs the episodic context path (Task 1.3).
 
 ---
 
@@ -115,9 +125,8 @@ Command: `python scripts/verify_hermes_memory_contract.py --hermes-agent-path "%
 
 ## Baseline interpretation (pre-NapMem)
 
-1. **Latency floor is good** — ~60 ms p50 for search + embed on LAN is well within ±10% regression budget headroom.
-2. **Retrieval quality is weak on starter golden set** — 25% hit@5; negative queries return spurious hits (no similarity threshold in prefetch/search path yet).
-3. **Recency queries fail** — expected: `prefetch` uses `/memory/search` only, not episodic context.
-4. **Golden set needs curation** — replace placeholder queries with facts known to exist in the profile before Phase 5 comparison.
-
-Phase 1 may merge after expanding golden queries; latency and storage SQL should be re-run when on SAGE host.
+1. **Latency floor is good** — ~53–60 ms p50 for search + embed on LAN; plenty of headroom under the ±10% regression budget.
+2. **Retrieval quality: hit@5 = 0.53 on the curated set** — Phase 5 target is ≥ 0.61 (+15% relative).
+3. **Negative-query behavior is the worst failure mode** (0.00 empty-correct) — fixed by the Phase 1 similarity floor, no LLM needed.
+4. **Exact-identifier misses** confirm the hybrid FTS motivation with live data.
+5. **Golden set v2 is curated and authoritative** (2026-07-19). Phase 1 may merge. Storage SQL still pending — run on the SAGE host (tristen-MS-7A74).

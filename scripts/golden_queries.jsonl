@@ -1,8 +1,34 @@
-{"query": "What is the SAGE memory service backed by?", "expect_substrings": ["PostgreSQL", "Postgres"], "category": "paraphrase", "notes": "Seed with facts matching your profile; edit before baseline run"}
-{"query": "sage-postgres", "expect_substrings": ["sage"], "category": "exact", "notes": "Exact repo name — store a fact mentioning sage-postgres"}
-{"query": "What is my pet iguana's name?", "expect_substrings": [], "category": "negative", "notes": "Should not hallucinate; empty or irrelevant top-5 is correct"}
-{"query": "What embedding model does SAGE use?", "expect_substrings": ["MiniLM"], "category": "exact", "notes": "all-MiniLM-L6-v2 / 384-dim"}
+{"query": "sage-postgres", "expect_substrings": ["sage"], "category": "exact", "notes": "Exact repo name"}
+{"query": "NIST 800-171 control 03.14.06", "expect_substrings": ["03.14.06"], "category": "exact", "notes": "GRC: exact control ID — FTS target"}
+{"query": "CMMC 2.0 physical access devices control", "expect_substrings": ["PhysicalAccessDevices"], "category": "exact", "notes": "GRC: CMMC PE control name stored verbatim"}
+{"query": "ISO 27001:2022", "expect_substrings": ["27001"], "category": "exact", "notes": "GRC: standard identifier"}
+{"query": "qwen3.5-4b-FLM", "expect_substrings": ["qwen3.5-4b-FLM"], "category": "exact", "notes": "Exact model ID on Lemonade :8000"}
+{"query": "sage-mcp.service port", "expect_substrings": ["8744"], "category": "exact", "notes": "Server: exact service/port fact"}
+{"query": "LM Studio port 1234", "expect_substrings": ["1234"], "category": "exact", "notes": "Exact port — FTS target"}
+{"query": "Omada controller", "expect_substrings": ["Omada"], "category": "exact", "notes": "Network: product name"}
+{"query": "What is the SAGE memory service backed by?", "expect_substrings": ["SAGE"], "category": "paraphrase", "notes": "Relaxed from PostgreSQL — store facts describe SAGE service, not its DB engine"}
 {"query": "How does Hermes connect to long-term memory?", "expect_substrings": ["SAGE"], "category": "paraphrase", "notes": "MemoryProvider / HTTP API"}
-{"query": "Did I attend a salsa fundraiser?", "expect_substrings": ["salsa"], "category": "event_vs_preference", "notes": "Event only — must not imply user loves salsa"}
-{"query": "Do I love salsa dancing?", "expect_substrings": [], "category": "event_vs_preference", "notes": "Preference — empty unless explicitly stored"}
-{"query": "What did we decide in the last turn?", "expect_substrings": [], "category": "recency", "notes": "Needs episodic/context path; may fail on vector-only baseline — documents improvement target"}
+{"query": "What framework did we generate security policies for?", "expect_substrings": ["800-171"], "category": "paraphrase", "notes": "GRC: policy generation work"}
+{"query": "How is my network segmented for security?", "expect_substrings": ["VLAN"], "category": "paraphrase", "notes": "Network: VLAN segmentation by security level fact"}
+{"query": "How often are firewall rules reviewed?", "expect_substrings": ["quarterly"], "category": "paraphrase", "notes": "GRC/network: stored config fact"}
+{"query": "What did the review of my Omada network find?", "expect_substrings": ["Omada"], "category": "paraphrase", "notes": "Network: Omada Network Review summary fact"}
+{"query": "Which small language model runs on the Lemonade server?", "expect_substrings": ["qwen3.5-4b"], "category": "paraphrase", "notes": "Model config change log fact"}
+{"query": "How do agents on the Linux box connect to the memory service?", "expect_substrings": ["hermes-linux"], "category": "paraphrase", "notes": "Server: SAGE connector install fact"}
+{"query": "Is TLS planned for the SAGE service?", "expect_substrings": ["nginx"], "category": "paraphrase", "notes": "Server: nginx TLS on :8743 fact"}
+{"query": "How many SAGE instances exist on the host?", "expect_substrings": ["SAGE instances"], "category": "paraphrase", "notes": "Server: 'Two separate SAGE instances exist on this host'"}
+{"query": "What compliance certification exam was I preparing for?", "expect_substrings": ["CISM"], "category": "paraphrase", "notes": "GRC: CISM exam prep facts"}
+{"query": "What SIEM practices are configured?", "expect_substrings": ["correlation"], "category": "paraphrase", "notes": "GRC: SIEM correlation rules fact"}
+{"query": "What protections do backups use?", "expect_substrings": ["ncrypted"], "category": "paraphrase", "notes": "GRC: 'Encrypted backups' config fact (case-insensitive stem)"}
+{"query": "What radio frequency does the water meter use?", "expect_substrings": ["433"], "category": "paraphrase", "notes": "SDR bridge: 'water meter RF protocol 433'"}
+{"query": "What embedding model does SAGE use?", "expect_substrings": ["MiniLM"], "category": "paraphrase", "notes": "Known gap at baseline — no fact stored yet; documents Phase 2 improvement target"}
+{"query": "What is my pet iguana's name?", "expect_substrings": [], "category": "negative", "notes": "Empty/irrelevant top-5 is correct"}
+{"query": "What car do I drive?", "expect_substrings": [], "category": "negative", "notes": "Never discussed"}
+{"query": "What is my favorite football team?", "expect_substrings": [], "category": "negative", "notes": "Never discussed"}
+{"query": "What did I plant in the garden this spring?", "expect_substrings": [], "category": "negative", "notes": "Never discussed"}
+{"query": "Which streaming services do I subscribe to?", "expect_substrings": [], "category": "negative", "notes": "Never discussed"}
+{"query": "Was the Hermes model switched from kimi recently?", "expect_substrings": ["kimi"], "category": "event_vs_preference", "notes": "Event: stored model-switch note (kimi-k2.6)"}
+{"query": "What is my favorite LLM?", "expect_substrings": [], "category": "event_vs_preference", "notes": "Preference: never stated — model-switch events must not surface as preference"}
+{"query": "Did we investigate an Ollama key load balancing issue?", "expect_substrings": ["Ollama"], "category": "event_vs_preference", "notes": "Event: stored investigation summary"}
+{"query": "Do I love salsa dancing?", "expect_substrings": [], "category": "event_vs_preference", "notes": "Preference: paper's failure case — must stay empty"}
+{"query": "What did we decide in the last turn?", "expect_substrings": [], "category": "recency", "notes": "Needs episodic/context path (Phase 1 Task 1.3 target); vector-only baseline expected to fail"}
+{"query": "What was the most recent change to the Lemonade model configuration?", "expect_substrings": ["qwen3.5"], "category": "recency", "notes": "Recent config change log"}
