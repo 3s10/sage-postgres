@@ -187,6 +187,23 @@ class CreateConversationRequest(BaseModel):
     title: Annotated[str | None, Field(default=None, max_length=256)]
     source: Annotated[str, Field(default="cli", max_length=64)]
     metadata: Annotated[dict, Field(default_factory=dict)]
+    hermes_session_id: Annotated[str | None, Field(default=None, max_length=128)]
+
+    @field_validator("metadata")
+    @classmethod
+    def _metadata_size(cls, v: dict) -> dict:
+        if len(json.dumps(v)) > MAX_METADATA_SIZE:
+            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
+        return v
+
+
+class EnsureConversationRequest(BaseModel):
+    """Idempotent conversation for a Hermes session (NapMem Phase 2a)."""
+
+    hermes_session_id: Annotated[str, Field(min_length=1, max_length=128)]
+    title: Annotated[str | None, Field(default=None, max_length=256)]
+    source: Annotated[str, Field(default="cli", max_length=64)]
+    metadata: Annotated[dict, Field(default_factory=dict)]
 
     @field_validator("metadata")
     @classmethod
@@ -1167,13 +1184,40 @@ async def create_conversation(request: Request, req: CreateConversationRequest):
     title = guard_sensitive_text(req.title, field="title")
     source = guard_sensitive_text(req.source, field="source")
     metadata = guard_sensitive_json(req.metadata, field="metadata")
+    hermes_id = guard_sensitive_text(req.hermes_session_id, field="hermes_session_id") if req.hermes_session_id else None
     async with db_transaction(profile_id) as conn:
         await conn.execute(
             """
-            INSERT INTO conversations (id, profile_id, title, source, metadata)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO conversations (id, profile_id, title, source, metadata, hermes_session_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
             """,
-            conv_id, profile_id, title, source, json.dumps(metadata),
+            conv_id, profile_id, title, source, json.dumps(metadata), hermes_id,
+        )
+
+    return {"conversation_id": str(conv_id)}
+
+
+@app.post("/api/v1/conversations/ensure")
+async def ensure_conversation(request: Request, req: EnsureConversationRequest):
+    """Create or return the conversation for a Hermes session id."""
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+
+    title = guard_sensitive_text(req.title, field="title")
+    source = guard_sensitive_text(req.source, field="source")
+    metadata = guard_sensitive_json(req.metadata, field="metadata")
+    hermes_id = guard_sensitive_text(req.hermes_session_id, field="hermes_session_id")
+    async with db_transaction(profile_id) as conn:
+        conv_id = await conn.fetchval(
+            """
+            INSERT INTO conversations (id, profile_id, hermes_session_id, title, source, metadata)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (hermes_session_id, profile_id) DO UPDATE SET
+                updated_at = NOW(),
+                title = COALESCE(EXCLUDED.title, conversations.title)
+            RETURNING id
+            """,
+            uuid.uuid4(), profile_id, hermes_id, title, source, json.dumps(metadata),
         )
 
     return {"conversation_id": str(conv_id)}
