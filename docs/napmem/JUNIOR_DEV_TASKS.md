@@ -20,7 +20,7 @@ bash schema/deploy_schema.sh "postgresql://postgres@localhost/sage_ci"  # or CI 
 
 ---
 
-## Task 1 — NapMem schema in standard deploy (C1) · Issue #TBD
+## Task 1 — NapMem schema in standard deploy (C1) · [#8](https://github.com/3s10/sage-postgres/issues/8) · [PR #14](https://github.com/3s10/sage-postgres/pull/14)
 
 **Goal:** Fresh `deploy_schema.sh` installs hybrid search + worker + tracks tables. CI gate catches missing migrations.
 
@@ -71,7 +71,7 @@ bash schema/deploy_schema.sh "postgresql://postgres@localhost/sage_ci"  # or CI 
 
 ---
 
-## Task 2 — Worker profile list without full `profiles` access (C2) · Issue #TBD
+## Task 2 — Worker profile list without full `profiles` access (C2) · [#9](https://github.com/3s10/sage-postgres/issues/9) · [PR #15](https://github.com/3s10/sage-postgres/pull/15)
 
 **Goal:** Worker uses `SAGE_DSN` (sage_app) and still discovers all profile UUIDs.
 
@@ -120,7 +120,7 @@ Adjust to match asyncpg row shape (test which works: `fetch("SELECT list_profile
 
 ---
 
-## Task 3 — Conversation ensure + session id (C3) · Issue #TBD
+## Task 3 — Conversation ensure + session id (C3) · [#10](https://github.com/3s10/sage-postgres/issues/10) · [PR #16](https://github.com/3s10/sage-postgres/pull/16)
 
 **Goal:** One episodic conversation per `(profile_id, hermes_session_id)`.
 
@@ -177,7 +177,7 @@ self._session_id = session_id
 
 ---
 
-## Task 4 — Auth rate limit real client IP (S-H1) · Issue #TBD
+## Task 4 — Auth rate limit real client IP (S-H1) · [#11](https://github.com/3s10/sage-postgres/issues/11) · [PR #17](https://github.com/3s10/sage-postgres/pull/17)
 
 **Goal:** Failed auth from IP A does not throttle IP B when behind nginx.
 
@@ -214,7 +214,7 @@ def test_auth_failure_uses_x_forwarded_for(client):
 
 ---
 
-## Task 5 — Checkpoint message-id tie-break (I1)
+## Task 5 — Checkpoint message-id tie-break (I1) · [#13](https://github.com/3s10/sage-postgres/issues/13)
 
 **Files:** `schema/10_records.sql` (or new migration `12` if 10 already deployed everywhere — prefer additive column in new `12_checkpoint_message_id.sql`), `sage_consolidate.py`
 
@@ -228,7 +228,7 @@ Update checkpoint to `(max created_at, max id)` of processed batch.
 
 ---
 
-## Task 6 — Reconcile skip without duplicate (I2)
+## Task 6 — Reconcile skip without duplicate (I2) · part of [#12](https://github.com/3s10/sage-postgres/issues/12) · [PR #18](https://github.com/3s10/sage-postgres/pull/18)
 
 **File:** `src/sage_consolidate.py` — in `reconcile_record`:
 
@@ -244,7 +244,7 @@ Add test in `tests/test_consolidate_unit.py`.
 
 ---
 
-## Task 7 — Tool 2-call hard cap (I3)
+## Task 7 — Tool 2-call hard cap (I3) · part of [#12](https://github.com/3s10/sage-postgres/issues/12) · [PR #18](https://github.com/3s10/sage-postgres/pull/18)
 
 **File:** `client/hermes/memory_provider/__init__.py`
 
@@ -257,7 +257,7 @@ Test: `tests/test_tools_and_profile.py::test_tool_call_hard_cap`
 
 ---
 
-## Task 8 — Profile counter + retrieve fields (I4, I6)
+## Task 8 — Profile counter + retrieve fields (I4, I6) · part of [#12](https://github.com/3s10/sage-postgres/issues/12) · [PR #18](https://github.com/3s10/sage-postgres/pull/18)
 
 **I4:** `refresh_profile_doc` returns `bool`; only zero counter on `True`.
 
@@ -272,7 +272,7 @@ Requires `10_records.sql` applied.
 
 ---
 
-## Task 9 — NapMem tests in CI (I7)
+## Task 9 — NapMem tests in CI (I7) · included in [#8](https://github.com/3s10/sage-postgres/issues/8) · [PR #14](https://github.com/3s10/sage-postgres/pull/14)
 
 **File:** `.github/workflows/ci.yml` — after security pytest, add:
 
