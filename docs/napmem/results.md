@@ -46,4 +46,8 @@ Append-only; one section per phase gate.
 
 **Verdict: keep.** Phase 1 alone already clears the project-level hit@5 and precision targets with zero latency cost. Every remaining failure has a named Phase 2 mechanism.
 
-**Client rollout note:** updated provider (budgeted prefetch, floor 0.30, context path) is committed but deployed to agents per the one-agent-first policy — Windows Hermes first, watch 24h, then fleet.
+**Client rollout (complete 2026-07-19):**
+- Windows Hermes (Tristen-Mini): installed via `install_memory_provider.ps1`; `memory.provider: sage-postgres` confirmed; live E2E prefetch verified against the deployed server.
+- Linux Hermes (tristen-MS-7A74): installed via `install_connector.sh` at `1c9dcd0` (A2A); `sage-postgres` was missing from `plugins.memory` in config.yaml — added, `hermes-gateway.service` restarted, provider now `active` in the default profile.
+- Open item (owner: Tristen): the Linux host's `infrastructure-admin` profile has no memory provider configured — decide whether it should also use SAGE.
+- Open item (owner: Tristen): host stash `stash@{0}` holds a WIP `/api/v1/stats` endpoint (queries nonexistent `fact_embeddings` table); finish as a commit or drop.
