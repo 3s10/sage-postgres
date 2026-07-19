@@ -20,6 +20,9 @@ FILES=(
     06_migration_state.sql
     07_roles.sql
     08_retention.sql
+    09_fts.sql
+    10_records.sql
+    11_tracks.sql
 )
 
 echo "=== SAGE Schema Deployment ==="

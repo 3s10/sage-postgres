@@ -112,6 +112,15 @@ jobs:
           SAGE_SCHEMA_DSN: postgresql://sage_schema_owner:owner@localhost:5432/sage_ci
         run: |
           PYTHONPATH=src pytest tests/test_guard.py tests/test_pii_guard.py tests/test_migrate_hotfix.py tests/test_server_security.py tests/test_tenant_http_isolation.py tests/test_message_sequence.py -v --tb=short
+      - name: Run NapMem pytest suite
+        env:
+          SAGE_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+          SAGE_TEST_DSN: postgresql://sage_app:app@localhost:5432/sage_ci
+        run: |
+          PYTHONPATH=src pytest tests/test_hybrid_search.py tests/test_consolidate_unit.py \
+            tests/test_sync_turn.py tests/test_tools_and_profile.py tests/test_prefetch_budget.py \
+            tests/test_stats_endpoint.py tests/test_sage_llm.py tests/test_phase0_harness.py \
+            -v --tb=short
       - name: Tenant boundary lint
         run: python3 scripts/lint_tenant_boundary.py
       - name: Seed CI profile and start MCP server

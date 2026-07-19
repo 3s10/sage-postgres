@@ -11,7 +11,8 @@ SELECT 'table:' || t AS check,
        ) AS ok
 FROM unnest(ARRAY[
     'profiles', 'nodes', 'edges', 'facts', 'fact_embeddings_384',
-    'conversations', 'messages', 'message_attachments', 'feedback', 'migration_state'
+    'conversations', 'messages', 'message_attachments', 'feedback', 'migration_state',
+    'consolidation_state', 'topic_tracks'
 ]) AS t;
 
 -- Tenant data tables: ENABLE + FORCE (owners cannot bypass)
