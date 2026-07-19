@@ -1,0 +1,157 @@
+# NapMem Deployment Runbook
+
+Everything built through Phase 4 is code-complete, tested (93 passing), and pushed.
+This runbook is the ordered checklist for turning the remaining pieces ON.
+Each step says where it runs, what it does, how to verify, and how to roll back.
+
+**State as of 2026-07-19 (commit `e766535`+):**
+
+| Piece | Code | Deployed | Active |
+|---|---|---|---|
+| Phase 1 (hybrid search, budgeted prefetch, floor 0.30) | ✅ | ✅ both agents + server | ✅ |
+| Phase 2a (episodic dual-write) | ✅ | ❌ needs client reinstall | ❌ |
+| Phase 2b (worker) | ✅ | ❌ gated on spike | ❌ |
+| Phase 2c (retire blobs) | ✅ (flags) | — | ❌ off |
+| Phase 3 (tracks + profile doc) | ✅ | ❌ needs server deploy | ❌ (worker-driven) |
+| Phase 4 (tools) | ✅ | — | ❌ `SAGE_TOOL_TIER=off` |
+
+---
+
+## Step 1 — Deploy server + migrations 10/11  (SAGE host, ~2 min)
+
+```bash
+cd /home/tristen/sage-postgres && bash scripts/deploy_sage_host.sh
+```
+
+Applies `10_records.sql` + `11_tracks.sql` (and re-applies 09, idempotent), restarts
+`sage-mcp.service`, checks health. **Schema before restart is mandatory** — the new
+server code references `facts.status`.
+
+Verify: `curl -s http://127.0.0.1:8744/health` → healthy; existing agents unaffected
+(new columns default sensibly; `status='active'` filter matches everything).
+
+Rollback: `git checkout <prev-sha> && systemctl --user restart sage-mcp.service`
+(columns/tables are inert without the new code).
+
+## Step 2 — Roll Phase 2a clients  (each agent host, ~1 min each)
+
+Windows (Tristen-Mini): `& "C:\Users\tristen\source\repos\sage-postgres\client\hermes\memory_provider\install_memory_provider.ps1"` (pull the repo first).
+Linux: `cd /home/tristen/sage-postgres && bash client/hermes/install_connector.sh`.
+
+Effect: every turn now ALSO writes user+assistant messages to the episodic store
+(dual-write; legacy blobs continue — no retrieval cliff). Prefetch gains
+session-scoped recency once a conversation exists.
+
+Verify (SAGE host):
+```sql
+-- via psql "$SAGE_SCHEMA_DSN"; expect fresh rows after a few agent turns
+SELECT count(*), max(created_at) FROM messages WHERE created_at > NOW() - INTERVAL '1 hour';
+```
+
+Rollback: reinstall from commit `1c9dcd0`.
+
+## Step 3 — Extraction spike gate  (SAGE host + a human, ~30 min)
+
+**Blocks the worker. Do not skip.**
+
+```bash
+cd /home/tristen/sage-postgres
+PYTHONPATH=src .venv/bin/python scripts/extraction_spike.py \
+    --profile <profile-uuid> --turns 50 --out spike_results.json
+```
+
+(Needs `SAGE_LLM_URL` + `SAGE_LLM_MODEL` in the environment/.env — point at
+Lemonade's OpenAI-compatible endpoint. Profile uuids: `psql "$SAGE_SCHEMA_DSN" -c "SELECT id, display_name FROM profiles;"` — adjust the name column to the actual schema.)
+
+Score each record in `spike_results.json` 1–5 (correct type? not over-generalized?
+provenance plausible?). **PASS: ≥85% score ≥4.** Record PASS/FAIL + date in
+`docs/napmem/baseline.md`. If FAIL: tune `EXTRACTION_SYSTEM` in
+`src/sage_consolidate.py` (or try a bigger Lemonade model) and re-run.
+
+## Step 4 — Enable the worker  (SAGE host, after Step 3 PASS)
+
+First, one supervised cycle against ONE profile:
+```bash
+PYTHONPATH=src SAGE_CONSOLIDATE_INTERVAL=0 .venv/bin/python -m sage_consolidate --once --profile <uuid>
+```
+Inspect: `SELECT fact_type, text, source_message_ids FROM facts WHERE source='consolidator' ORDER BY created_at DESC LIMIT 20;` — typed, compact, provenance-linked.
+Kill-safety check: run again — duplicates must reconcile to `skip`.
+
+Then install the timer:
+```bash
+cp config/sage-consolidate.service config/sage-consolidate.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now sage-consolidate.timer
+journalctl --user -u sage-consolidate.service -f   # watch the first cycles
+```
+
+Ensure `.env` contains `SAGE_LLM_URL` and `SAGE_LLM_MODEL` (the unit reads it).
+
+Rollback: `systemctl --user disable --now sage-consolidate.timer`. Nothing else
+needed — extracted facts are valid facts.
+
+## Step 5 — Phase 2c: retire turn blobs  (after ~1 week of clean worker cycles)
+
+Gate: `results.md` shows sane worker ratios AND retrieval quality holding
+(`eval_retrieval.py` ≥ Phase 1 numbers).
+
+1. Each agent's `~/.hermes/sage.env`: add `SAGE_LEGACY_TURN_FACTS=off`
+2. SAGE host `.env`: add `SAGE_EXCLUDE_LEGACY=on`, then `systemctl --user restart sage-mcp.service`
+
+Verify weekly: `SELECT count(*) FROM facts WHERE fact_type='agent_memory' AND created_at > NOW() - INTERVAL '7 days';` → **0** (was 418/week at baseline).
+
+Rollback: flip both flags back. Instant.
+
+## Step 6 — Phase 3 upper layers  (automatic — verify only)
+
+The worker builds tracks after 20 new records and the profile doc after 50.
+Once `SELECT count(*) FROM topic_tracks;` > 0 and `SELECT length(profile_doc) FROM profiles;` > 0:
+- Agents automatically prepend "## User Profile" to prefetch (TTL 10 min cache).
+- Sanity-read the profile doc — it goes into EVERY prompt: `curl` `/api/v1/profile/doc` or just ask an agent "what do you know about me?".
+
+If the doc reads wrong: fix `PROFILE_SYSTEM` in `sage_consolidate.py`, clear
+`UPDATE profiles SET profile_doc='';`, and let the next threshold refresh rebuild it.
+
+## Step 7 — Phase 4 tools  (per agent, opt-in, only for capable models)
+
+Only for agents backed by frontier/large models (paper: untrained small models
+with tools score WORSE than passive — 48.4 vs 54.1):
+
+1. Agent's `~/.hermes/sage.env`: `SAGE_TOOL_TIER=full`
+2. Restart that agent's session/gateway.
+3. Acceptance before enabling any further agent:
+   - a cross-session question not in prefetched context → answered via tools;
+   - 10 no-memory questions (math, code) → ≤2 spurious memory tool calls.
+
+Hermes dispatch contract is `handle_tool_call(name, arguments)` (verified Phase 0).
+Rollback: remove the env line. Instant, per-agent.
+
+## Step 8 — Phase 5 verification  (any host with repo + venv)
+
+After each step above (and finally after 2c has run a week):
+```bash
+# retrieval quality vs frozen baseline (floor mirrors production, 0.30)
+.venv/Scripts/python scripts/eval_retrieval.py --base-url <url> --api-key <key> --out docs/napmem/phaseN-retrieval.json
+# latency
+.venv/Scripts/python scripts/bench_memory.py --mode prefetch --iterations 100
+# storage/composition (SAGE host; note RLS — must use SAGE_SCHEMA_DSN)
+psql "$SAGE_SCHEMA_DSN" -f scripts/report_storage.sql
+```
+Append everything to `docs/napmem/results.md`; final verdict per `phase5_verification.md`.
+
+Expected wins to look for: the 7 remaining golden failures flipping (4 noise-burial +
+2 missing-fact + 1 event-vs-preference — all Phase 2 mechanisms), `agent_memory`
+growth → 0, storage growth rate down ≥30%.
+
+---
+
+## Quick reference: all flags & env
+
+| Var | Where | Default | Meaning |
+|---|---|---|---|
+| `SAGE_HYBRID_SEARCH` | server `.env` | on (since Phase 1) | FTS+vector RRF fusion |
+| `SAGE_EXCLUDE_LEGACY` | server `.env` | off | drop `agent_memory` from default search (2c) |
+| `SAGE_LEGACY_TURN_FACTS` | agent `sage.env` | on | dual-write turn blobs (off in 2c) |
+| `SAGE_TOOL_TIER` | agent `sage.env` | off | `full` = expose the 4 memory tools |
+| `SAGE_LLM_URL` / `SAGE_LLM_MODEL` | host `.env` | — | worker's Lemonade endpoint |
+| `SAGE_CONSOLIDATE_INTERVAL` | worker env | 300 | loop seconds; `--once` for cron/timer |

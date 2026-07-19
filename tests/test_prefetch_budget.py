@@ -63,12 +63,16 @@ def _patch_response(provider_mod, monkeypatch, facts=None, messages=None):
     return calls
 
 
+def _context_call(calls):
+    return next(c for c in calls if c["path"] == "/api/v1/memory/context")
+
+
 def test_uses_context_endpoint_and_sends_query(provider_mod, provider, monkeypatch):
     calls = _patch_response(provider_mod, monkeypatch, facts=[_fact("alpha")])
     provider.prefetch("what is alpha?")
-    assert calls[0]["path"] == "/api/v1/memory/context"
-    assert calls[0]["body"]["query"] == "what is alpha?"
-    assert "conversation_id" not in calls[0]["body"]
+    ctx = _context_call(calls)
+    assert ctx["body"]["query"] == "what is alpha?"
+    assert "conversation_id" not in ctx["body"]
 
 
 def test_long_fact_capped_not_200(provider_mod, provider, monkeypatch):
@@ -130,7 +134,7 @@ def test_conversation_id_sent_when_set(provider_mod, provider, monkeypatch):
     calls = _patch_response(provider_mod, monkeypatch, facts=[_fact("alpha")])
     provider._conversation_id = "11111111-1111-1111-1111-111111111111"
     provider.prefetch("q")
-    assert calls[0]["body"]["conversation_id"] == provider._conversation_id
+    assert _context_call(calls)["body"]["conversation_id"] == provider._conversation_id
 
 
 def test_request_failure_returns_empty(provider_mod, provider, monkeypatch):

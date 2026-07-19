@@ -82,7 +82,8 @@ def test_prefetch_uses_conversation_after_sync(provider_mod, provider, monkeypat
     ctx_calls = []
 
     def fake_ctx(cfg, method, path, body=None):
-        ctx_calls.append(body)
+        if path == "/api/v1/memory/context":
+            ctx_calls.append(body)
         return {"facts": [], "messages": []}
 
     monkeypatch.setattr(provider_mod, "_request", fake_ctx)

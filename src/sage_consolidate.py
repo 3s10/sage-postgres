@@ -312,6 +312,225 @@ async def reconcile_record(conn, llm, embedder, profile_id: str, record: dict) -
     return "stored"
 
 
+# ── Phase 3: upper pyramid (topic tracks + profile doc) ────────────────────
+
+TOPIC_UPDATE_THRESHOLD = 20    # paper's trigger: records since last track round
+PROFILE_UPDATE_THRESHOLD = 50  # paper's trigger: records since last doc refresh
+MAX_ACTIVE_TRACKS = 20         # ponytail: cap enforced here, not in the DB
+MAX_NARRATIVE_CHARS = 4000
+PROFILE_DOC_BUDGET = 2000      # goes into EVERY prompt of EVERY agent
+
+TOPIC_SYSTEM = """You maintain topic tracks: evolving narratives about recurring topics in a user's life and work.
+
+Given existing tracks (id/title/summary) and new memory records (id/type/text), return operations:
+- assign: attach records to an existing track.
+- create: start a new track (title, 1-3 sentence summary, narrative, record_ids).
+- revise: rewrite a track's summary and/or narrative to absorb its assigned records.
+- merge: fold one track into another.
+
+Rules: at most 20 active tracks (merge or decline to create beyond that); narratives <= 4000 chars; a record goes to at most one track; leave records unassigned when nothing fits and they don't warrant a new track.
+
+Output ONLY JSON: {"ops": [{"op": "assign", "track_id": "...", "record_ids": ["..."]}, {"op": "create", "title": "...", "summary": "...", "narrative": "...", "record_ids": ["..."]}, {"op": "revise", "track_id": "...", "summary": "...", "narrative": "..."}, {"op": "merge", "from_track_id": "...", "into_track_id": "..."}]}"""
+
+PROFILE_SYSTEM = """Revise the user profile document. It is injected into every agent's system prompt, so include ONLY stable, broadly useful information: who the user is, durable preferences, standing instructions, active long-term projects.
+
+Exclude: session-specific details, one-off events, speculation.
+Hard budget: 2000 characters.
+
+Output ONLY JSON: {"profile_doc": "..."}"""
+
+
+def _truncate_sentence(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    dot = cut.rfind(". ")
+    return cut[: dot + 1] if dot > limit // 2 else cut
+
+
+async def update_topic_tracks(conn, llm, profile_id: str) -> dict:
+    """One LLM-driven editing round. Single transaction; one bad op is
+    skipped, never aborts the round."""
+    tracks = await conn.fetch(
+        "SELECT id, title, summary FROM topic_tracks "
+        "WHERE profile_id = $1 AND status = 'active'",
+        profile_id,
+    )
+    state_updated = await conn.fetchval(
+        "SELECT updated_at FROM consolidation_state WHERE profile_id = $1", profile_id
+    )
+    records = await conn.fetch(
+        """
+        SELECT id, fact_type, text FROM facts
+        WHERE profile_id = $1 AND status = 'active'
+          AND fact_type IN ('fact', 'event', 'preference', 'instruction')
+          AND created_at > COALESCE($2, 'epoch'::timestamptz) - INTERVAL '1 hour'
+        ORDER BY created_at DESC LIMIT 60
+        """,
+        profile_id, state_updated,
+    )
+    if not records:
+        return {"skipped": "no records"}
+
+    track_lines = "\n".join(f'- id {r["id"]}: {r["title"]} — {r["summary"]}' for r in tracks) or "(none)"
+    record_lines = "\n".join(f'- id {r["id"]} [{r["fact_type"]}]: {r["text"]}' for r in records)
+    try:
+        out = llm(TOPIC_SYSTEM, f"Existing tracks:\n{track_lines}\n\nNew records:\n{record_lines}")
+    except LlmError as exc:
+        logger.warning("topic update LLM failed: %s", exc)
+        return {"error": str(exc)}
+
+    track_ids = {str(r["id"]) for r in tracks}
+    record_ids = {str(r["id"]) for r in records}
+    active_count = len(tracks)
+    stats = {"assigned": 0, "created": 0, "revised": 0, "merged": 0, "skipped_ops": 0}
+
+    for op in (out.get("ops", []) if isinstance(out, dict) else []):
+        if not isinstance(op, dict):
+            stats["skipped_ops"] += 1
+            continue
+        kind = op.get("op")
+        try:
+            if kind == "assign" and op.get("track_id") in track_ids:
+                ids = [uuid.UUID(r) for r in dict.fromkeys(op.get("record_ids", [])) if r in record_ids]
+                if ids:
+                    await conn.execute(
+                        """
+                        UPDATE topic_tracks SET record_ids = (
+                            SELECT ARRAY(SELECT DISTINCT e FROM unnest(record_ids || $1::uuid[]) AS e)
+                        ), updated_at = NOW() WHERE id = $2 AND profile_id = $3
+                        """,
+                        ids, uuid.UUID(op["track_id"]), profile_id,
+                    )
+                    stats["assigned"] += 1
+                    continue
+            elif kind == "create":
+                if active_count >= MAX_ACTIVE_TRACKS:
+                    logger.warning("track cap reached; create declined: %.60s", op.get("title", ""))
+                    stats["skipped_ops"] += 1
+                    continue
+                title = (op.get("title") or "").strip()
+                if title:
+                    ids = [uuid.UUID(r) for r in dict.fromkeys(op.get("record_ids", [])) if r in record_ids]
+                    await conn.execute(
+                        "INSERT INTO topic_tracks (profile_id, title, summary, narrative, record_ids) "
+                        "VALUES ($1, $2, $3, $4, $5::uuid[])",
+                        profile_id, title[:200],
+                        guard_text((op.get("summary") or "")[:600], field="summary"),
+                        guard_text(_truncate_sentence(op.get("narrative") or "", MAX_NARRATIVE_CHARS), field="narrative"),
+                        ids,
+                    )
+                    active_count += 1
+                    stats["created"] += 1
+                    continue
+            elif kind == "revise" and op.get("track_id") in track_ids:
+                await conn.execute(
+                    "UPDATE topic_tracks SET summary = COALESCE(NULLIF($1, ''), summary), "
+                    "narrative = COALESCE(NULLIF($2, ''), narrative), updated_at = NOW() "
+                    "WHERE id = $3 AND profile_id = $4",
+                    guard_text((op.get("summary") or "")[:600], field="summary"),
+                    guard_text(_truncate_sentence(op.get("narrative") or "", MAX_NARRATIVE_CHARS), field="narrative"),
+                    uuid.UUID(op["track_id"]), profile_id,
+                )
+                stats["revised"] += 1
+                continue
+            elif kind == "merge" and op.get("from_track_id") in track_ids and op.get("into_track_id") in track_ids \
+                    and op["from_track_id"] != op["into_track_id"]:
+                await conn.execute(
+                    """
+                    UPDATE topic_tracks t SET record_ids = (
+                        SELECT ARRAY(SELECT DISTINCT e FROM unnest(t.record_ids || s.record_ids) AS e)
+                    ), updated_at = NOW()
+                    FROM topic_tracks s
+                    WHERE t.id = $1 AND s.id = $2 AND t.profile_id = $3 AND s.profile_id = $3
+                    """,
+                    uuid.UUID(op["into_track_id"]), uuid.UUID(op["from_track_id"]), profile_id,
+                )
+                await conn.execute(
+                    "UPDATE topic_tracks SET status = 'merged', merged_into = $1, updated_at = NOW() "
+                    "WHERE id = $2 AND profile_id = $3",
+                    uuid.UUID(op["into_track_id"]), uuid.UUID(op["from_track_id"]), profile_id,
+                )
+                active_count -= 1
+                stats["merged"] += 1
+                continue
+        except Exception as exc:  # one bad op never aborts the round
+            logger.warning("topic op %r failed: %s", kind, exc)
+        stats["skipped_ops"] += 1
+    return stats
+
+
+async def refresh_profile_doc(conn, llm, profile_id: str) -> None:
+    """Failed refresh keeps the old doc — same policy as the paper."""
+    current = await conn.fetchval(
+        "SELECT profile_doc FROM profiles WHERE id = $1", profile_id
+    ) or ""
+    tracks = await conn.fetch(
+        "SELECT title, summary FROM topic_tracks WHERE profile_id = $1 AND status = 'active'",
+        profile_id,
+    )
+    records = await conn.fetch(
+        """
+        SELECT fact_type, text FROM facts
+        WHERE profile_id = $1 AND status = 'active'
+          AND fact_type IN ('preference', 'instruction', 'fact')
+        ORDER BY created_at DESC LIMIT 30
+        """,
+        profile_id,
+    )
+    track_lines = "\n".join(f'- {r["title"]}: {r["summary"]}' for r in tracks) or "(none)"
+    record_lines = "\n".join(f'- [{r["fact_type"]}] {r["text"]}' for r in records) or "(none)"
+    try:
+        out = llm(
+            PROFILE_SYSTEM,
+            f"Current profile doc:\n{current or '(empty)'}\n\nActive topic tracks:\n{track_lines}"
+            f"\n\nRecent durable records:\n{record_lines}",
+        )
+    except LlmError as exc:
+        logger.warning("profile refresh LLM failed; keeping old doc: %s", exc)
+        return
+    doc = (out.get("profile_doc") or "").strip() if isinstance(out, dict) else ""
+    if not doc:
+        logger.warning("profile refresh returned empty; keeping old doc")
+        return
+    doc = guard_text(_truncate_sentence(doc, PROFILE_DOC_BUDGET), field="profile_doc")
+    await conn.execute(
+        "UPDATE profiles SET profile_doc = $1, profile_doc_updated_at = NOW() WHERE id = $2",
+        doc, profile_id,
+    )
+
+
+async def _maybe_update_upper_layers(conn, llm, profile_id: str) -> None:
+    """Phase 3 triggers, run after the batch loop under the profile lock."""
+    row = await conn.fetchrow(
+        "SELECT records_since_topic_update, records_since_profile_update "
+        "FROM consolidation_state WHERE profile_id = $1",
+        profile_id,
+    )
+    if row is None:
+        return
+    if row["records_since_topic_update"] >= TOPIC_UPDATE_THRESHOLD:
+        async with conn.transaction():
+            await set_tenant(conn, profile_id)
+            result = await update_topic_tracks(conn, llm, profile_id)
+            if "error" not in result:
+                await conn.execute(
+                    "UPDATE consolidation_state SET records_since_topic_update = 0, "
+                    "updated_at = NOW() WHERE profile_id = $1",
+                    profile_id,
+                )
+        logger.info("profile %s topic tracks: %s", profile_id, result)
+    if row["records_since_profile_update"] >= PROFILE_UPDATE_THRESHOLD:
+        async with conn.transaction():
+            await set_tenant(conn, profile_id)
+            await refresh_profile_doc(conn, llm, profile_id)
+            await conn.execute(
+                "UPDATE consolidation_state SET records_since_profile_update = 0, "
+                "updated_at = NOW() WHERE profile_id = $1",
+                profile_id,
+            )
+
+
 async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict:
     """One cycle for one profile. One transaction per turn batch: extract ->
     reconcile -> advance checkpoint -> bump Phase 3 counters -> commit."""
@@ -359,6 +578,8 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
             stats.turns += len(batch)
             stats.extracted += len(records)
             recent = (recent + [r["text"] for r in records])[-RECENT_RECORDS_FOR_CONTEXT:]
+
+        await _maybe_update_upper_layers(conn, llm, profile_id)
     finally:
         await conn.execute("SELECT pg_advisory_unlock($1)", _profile_lock_key(profile_id))
 

@@ -757,6 +757,74 @@ async def get_stats(request: Request):
     }
 
 
+# ── Upper pyramid (NapMem Phase 3): profile doc + topic tracks ─────────────
+
+@app.get("/api/v1/profile/doc")
+async def get_profile_doc(request: Request):
+    """The always-injected global user summary, maintained by the worker."""
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+    async with db_transaction(profile_id) as conn:
+        row = await conn.fetchrow(
+            "SELECT profile_doc, profile_doc_updated_at FROM profiles WHERE id = $1",
+            profile_id,
+        )
+    return {
+        "profile_doc": row["profile_doc"] if row else "",
+        "updated_at": row["profile_doc_updated_at"].isoformat()
+        if row and row["profile_doc_updated_at"] else None,
+    }
+
+
+@app.get("/api/v1/topics")
+async def list_topics(request: Request):
+    """Active topic tracks, summaries only (the cheap listing)."""
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+    async with db_transaction(profile_id) as conn:
+        rows = await conn.fetch(
+            "SELECT id, title, summary, updated_at FROM topic_tracks "
+            "WHERE profile_id = $1 AND status = 'active' ORDER BY updated_at DESC",
+            profile_id,
+        )
+    return {
+        "topics": [
+            {
+                "id": str(r["id"]),
+                "title": r["title"],
+                "summary": r["summary"],
+                "updated_at": r["updated_at"].isoformat(),
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.get("/api/v1/topics/{topic_id}")
+async def get_topic(request: Request, topic_id: str):
+    """One track's full narrative + supporting record ids (downward link)."""
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+    tid = parse_uuid(topic_id, field="topic_id")
+    async with db_transaction(profile_id) as conn:
+        row = await conn.fetchrow(
+            "SELECT id, title, summary, narrative, record_ids, status, updated_at "
+            "FROM topic_tracks WHERE id = $1 AND profile_id = $2",
+            tid, profile_id,
+        )
+    if row is None:  # RLS makes other-tenant rows look missing — correct
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="topic not found")
+    return {
+        "id": str(row["id"]),
+        "title": row["title"],
+        "summary": row["summary"],
+        "narrative": row["narrative"],
+        "record_ids": [str(x) for x in (row["record_ids"] or [])],
+        "status": row["status"],
+        "updated_at": row["updated_at"].isoformat(),
+    }
+
+
 # ── Memory Endpoints ───────────────────────────────────────────────────────
 
 @app.post("/api/v1/memory/search")

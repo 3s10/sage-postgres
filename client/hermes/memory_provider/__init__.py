@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import ssl
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List
@@ -47,6 +48,62 @@ PREFETCH_FACT_CAP = 1200       # max characters from any single fact
 PREFETCH_SIMILARITY_FLOOR = 0.30
 PREFETCH_RECENT_MESSAGES = 6   # recent episodic messages appended for recency
 PREFETCH_MESSAGE_CAP = 200     # chars per message line
+PROFILE_DOC_TTL_S = 600        # Phase 3: profile doc cached; 1 extra HTTP call / 10 min
+
+# Phase 4: memory tools, per-agent opt-in via SAGE_TOOL_TIER=full in sage.env.
+# The descriptions ARE the policy (no RL): they tell the model when NOT to call.
+SAGE_TOOL_SCHEMAS = [
+    {
+        "name": "sage_search_memory",
+        "description": (
+            "Search long-term memory records. Use ONLY when the auto-injected "
+            "memory context is insufficient to answer. Returns up to 5 records."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "fact_type": {
+                    "type": "string",
+                    "enum": ["fact", "event", "preference", "instruction",
+                             "concept", "document", "agent_memory", "user_profile", "evidence"],
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "sage_get_messages",
+        "description": (
+            "Fetch raw conversation history — the highest-fidelity evidence. Use to "
+            "verify a memory record's exact wording or recover detail a record summarized away."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "conversation_id": {"type": "string"},
+                "limit": {"type": "integer", "maximum": 20},
+            },
+        },
+    },
+    {
+        "name": "sage_list_topics",
+        "description": (
+            "List topic tracks: evolving summaries of the user's recurring topics and "
+            "projects. Use when a question spans multiple sessions or record search returns noise."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "sage_read_topic",
+        "description": "Read one topic track's full narrative and its supporting record ids.",
+        "parameters": {
+            "type": "object",
+            "properties": {"topic_id": {"type": "string"}},
+            "required": ["topic_id"],
+        },
+    },
+]
 
 
 def _load_env() -> dict:
@@ -102,6 +159,14 @@ class SagePostgresMemoryProvider(MemoryProvider):
         # Set by Phase 2a episodic dual-write; scopes /memory/context recency
         # to this session's conversation when present.
         self._conversation_id: str | None = None
+        self._profile_doc: str = ""
+        self._profile_doc_fetched_at: float = 0.0
+        self._tool_handlers = {
+            "sage_search_memory": self._tool_search_memory,
+            "sage_get_messages": self._tool_get_messages,
+            "sage_list_topics": self._tool_list_topics,
+            "sage_read_topic": self._tool_read_topic,
+        }
 
     def _ensure_embed_model(self):
         """Lazy-load sentence-transformers model once."""
@@ -133,10 +198,33 @@ class SagePostgresMemoryProvider(MemoryProvider):
         logger.info("SAGE Postgres memory provider initialized (session %s)", session_id)
 
     def system_prompt_block(self) -> str:
-        return (
+        base = (
             "Your long-term memory is stored in a shared SAGE PostgreSQL service. "
-            "Relevant facts are retrieved automatically before each turn."
+            "A user profile and relevant memory facts are injected automatically each turn."
         )
+        if self._tool_tier() == "full":
+            base += (
+                " Memory tools are available. The auto-injected context answers most "
+                "questions — reach for tools only when it is insufficient, prefer topic "
+                "tracks for cross-session questions, and stop as soon as you have enough "
+                "evidence. Use at most 4 memory tool calls per answer."
+            )
+        return base
+
+    def _tool_tier(self) -> str:
+        return (self._cfg or {}).get("SAGE_TOOL_TIER", "off").lower()
+
+    def _get_profile_doc(self) -> str:
+        """Phase 3: TTL-cached global profile doc; failures return last cached."""
+        if time.monotonic() - self._profile_doc_fetched_at < PROFILE_DOC_TTL_S:
+            return self._profile_doc
+        try:
+            data = _request(self._cfg, "GET", "/api/v1/profile/doc")
+            self._profile_doc = (data.get("profile_doc") or "").strip()
+            self._profile_doc_fetched_at = time.monotonic()
+        except Exception as exc:
+            logger.debug("SAGE profile doc fetch failed: %s", exc)
+        return self._profile_doc
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         if not self._cfg:
@@ -154,6 +242,12 @@ class SagePostgresMemoryProvider(MemoryProvider):
             data = _request(self._cfg, "POST", "/api/v1/memory/context", body)
 
             parts: List[str] = []
+
+            # Phase 3: always-on global context (capped at 2000 chars server-side;
+            # does not count against the fact budget).
+            doc = self._get_profile_doc()
+            if doc:
+                parts.append("## User Profile\n\n" + doc)
 
             # Facts: similarity floor, then whole-fact budgeted formatting.
             # Dropping a whole lower-ranked fact beats truncating mid-sentence.
@@ -245,7 +339,71 @@ class SagePostgresMemoryProvider(MemoryProvider):
             logger.debug("SAGE sync_turn failed: %s", exc)
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return []
+        # Phase 4, gated: untrained small models navigate memory WORSE than
+        # passive retrieval (NapMem ablation, 48.4 vs 54.1) — tools are enabled
+        # per agent, by a human, only for models big enough to navigate.
+        if self._tool_tier() != "full":
+            return []
+        return SAGE_TOOL_SCHEMAS
+
+    def handle_tool_call(self, name: str, arguments: Dict[str, Any]) -> str:
+        """Hermes dispatch hook (contract verified in Phase 0). Always returns
+        a JSON string; a tool failure must never kill the agent's turn."""
+        handler = self._tool_handlers.get(name)
+        if handler is None or self._tool_tier() != "full":
+            return json.dumps({"error": f"unknown tool: {name}"})
+        try:
+            return json.dumps(handler(arguments or {}), separators=(",", ":"))
+        except Exception as exc:
+            logger.debug("SAGE tool %s failed: %s", name, exc)
+            return json.dumps({"error": str(exc)})
+
+    def _tool_search_memory(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        query = args.get("query")
+        if not query:
+            return {"error": "missing required argument: query"}
+        body: Dict[str, Any] = {
+            "query": query[:4096],
+            "embedding": self._embed(query),
+            "top_k": 5,
+        }
+        if args.get("fact_type"):
+            body["fact_type"] = args["fact_type"]
+        data = _request(self._cfg, "POST", "/api/v1/memory/search", body)
+        return {"results": [
+            {"fact_id": r.get("id"), "fact_type": r.get("fact_type"),
+             "text": r.get("text"), "score": r.get("score")}
+            for r in data.get("results", [])
+        ]}
+
+    def _tool_get_messages(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        limit = min(int(args.get("limit") or 10), 20)
+        conv_id = args.get("conversation_id") or self._conversation_id
+        if conv_id:
+            data = _request(self._cfg, "GET",
+                            f"/api/v1/conversations/{conv_id}/messages?limit={limit}")
+            messages = data.get("messages", [])
+        else:
+            data = _request(self._cfg, "POST", "/api/v1/memory/context", {
+                "query": "recent context",
+                "embedding": self._embed("recent context"),
+                "top_k": 1,
+            })
+            messages = data.get("messages", [])[-limit:]
+        return {"messages": [
+            {"role": m.get("role"), "content": m.get("content")} for m in messages
+        ]}
+
+    def _tool_list_topics(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return _request(self._cfg, "GET", "/api/v1/topics")
+
+    def _tool_read_topic(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        topic_id = args.get("topic_id")
+        if not topic_id:
+            return {"error": "missing required argument: topic_id"}
+        data = _request(self._cfg, "GET", f"/api/v1/topics/{topic_id}")
+        return {"title": data.get("title"), "narrative": data.get("narrative"),
+                "record_ids": data.get("record_ids")}
 
     def shutdown(self) -> None:
         pass

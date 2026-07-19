@@ -1,0 +1,12 @@
+# Fires the consolidation worker every 5 minutes (see .service for install).
+[Unit]
+Description=Run SAGE consolidation worker every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+# a missed window just waits for the next one; cycles are idempotent
+Persistent=false
+
+[Install]
+WantedBy=timers.target
