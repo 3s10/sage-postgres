@@ -372,7 +372,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
             return json.dumps(handler(arguments or {}), separators=(",", ":"))
         except Exception as exc:
             logger.debug("SAGE tool %s failed: %s", name, exc)
-            return json.dumps({"error": str(exc)})
+            return json.dumps({"error": "memory tool failed"})
 
     def _tool_search_memory(self, args: Dict[str, Any]) -> Dict[str, Any]:
         query = args.get("query")
