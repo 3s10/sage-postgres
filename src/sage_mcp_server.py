@@ -584,12 +584,22 @@ async def check_rate_limit(profile_id: str) -> None:
     await _check_limit(f"pid:{profile_id}", SAGE_RATE_LIMIT_RPM, detail="Rate limit exceeded")
 
 
+def _client_ip(request: Request) -> str:
+    """Client IP for auth-failure throttling. Honours proxy headers on loopback."""
+    if request.client and request.client.host not in ("127.0.0.1", "::1"):
+        return request.client.host
+    forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 async def check_auth_failures(request: Request) -> None:
     """Fast-reject BEFORE the Argon2 verify when a source IP has too many recent
     *failed* auth attempts, bounding password-hashing CPU under a bad-token flood.
     Read-only: successful requests never touch this window, so legitimate
     throughput is unaffected (Fable review M-1)."""
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)
     now = time.time()
     async with _rate_limit_lock:
         window = _rate_limit_windows.get(f"authfail:{ip}")
@@ -604,7 +614,7 @@ async def check_auth_failures(request: Request) -> None:
 
 async def _record_auth_failure(request: Request) -> None:
     """Record one failed auth for the source IP (60s window)."""
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)
     now = time.time()
     async with _rate_limit_lock:
         window = _rate_limit_windows.setdefault(f"authfail:{ip}", deque())

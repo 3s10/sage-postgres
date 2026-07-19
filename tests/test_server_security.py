@@ -4,8 +4,33 @@ import os
 
 import asyncpg
 import pytest
+from starlette.requests import Request
 
-from sage_mcp_server import ALLOWED_ATTACHMENT_TYPES
+from sage_mcp_server import ALLOWED_ATTACHMENT_TYPES, _client_ip
+
+
+def test_client_ip_uses_x_forwarded_for_on_loopback():
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [(b"x-forwarded-for", b"203.0.113.10, 127.0.0.1")],
+        "client": ("127.0.0.1", 12345),
+    }
+    req = Request(scope)
+    assert _client_ip(req) == "203.0.113.10"
+
+
+def test_client_ip_direct_when_not_loopback():
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [],
+        "client": ("198.51.100.5", 12345),
+    }
+    req = Request(scope)
+    assert _client_ip(req) == "198.51.100.5"
 
 
 def test_binary_attachment_types_not_allowed():
