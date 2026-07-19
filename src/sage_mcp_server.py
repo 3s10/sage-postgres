@@ -237,7 +237,7 @@ class AppendMessageRequest(BaseModel):
     tool_name: Annotated[str | None, Field(default=None, max_length=128)]
     tool_calls: Annotated[list[ToolCall] | None, Field(default=None, max_length=50)]
     token_count: Annotated[int | None, Field(default=None, ge=0)]
-    reasoning: Annotated[str | None, Field(default=None)]
+    reasoning: Annotated[str | None, Field(default=None, max_length=1048576)]
     metadata: Annotated[dict, Field(default_factory=dict)]
 
     @field_validator("metadata")
