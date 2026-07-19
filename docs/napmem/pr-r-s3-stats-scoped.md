@@ -24,3 +24,11 @@ PYTHONPATH=src pytest tests/test_stats_endpoint.py -q
 
 - [ ] Response has `profile_storage_bytes` (integer), not `database_size_total`
 - [ ] Seeding a fact increases the byte count for that profile only
+- [ ] `test_stats_shape_and_consistency` asserts `profile_storage_bytes >= len(seed text)`
+
+## Files changed
+
+| File | Change |
+|---|---|
+| `src/sage_mcp_server.py` | Replace `pg_database_size()` with per-profile byte sum |
+| `tests/test_stats_endpoint.py` | Expect `profile_storage_bytes`; assert minimum after seed |
