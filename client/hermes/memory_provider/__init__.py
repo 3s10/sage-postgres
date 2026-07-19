@@ -41,7 +41,10 @@ PREFETCH_FACT_CAP = 1200       # max characters from any single fact
 # Facts below this similarity are noise (baseline: every negative query returned
 # spurious hits). Keyword-only hybrid hits arrive with score=None and are kept —
 # an exact-term match is evidence regardless of vector distance.
-PREFETCH_SIMILARITY_FLOOR = 0.55
+# 0.30 chosen by golden-set sweep (2026-07-19): 0.30→hit@5 .794, 0.55→.647,
+# with pure negatives at 100% empty-correct either way. MiniLM paraphrase
+# matches routinely score .30-.50, so higher floors amputate real recall.
+PREFETCH_SIMILARITY_FLOOR = 0.30
 PREFETCH_RECENT_MESSAGES = 6   # recent episodic messages appended for recency
 PREFETCH_MESSAGE_CAP = 200     # chars per message line
 

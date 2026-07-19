@@ -96,6 +96,7 @@ def search_http(
     query: str,
     embedding: list[float],
     top_k: int = 5,
+    floor: float = 0.0,
 ) -> tuple[list[str], float]:
     t0 = time.perf_counter()
     resp = client.post(
@@ -107,7 +108,15 @@ def search_http(
     resp.raise_for_status()
     ms = (time.perf_counter() - t0) * 1000
     data = resp.json()
-    texts = [r.get("text", "") for r in data.get("results", [])]
+    # Mirror the client prefetch pipeline (Phase 1): drop results below the
+    # similarity floor; keyword-only hybrid hits (score=None) are kept.
+    # Pre-Phase-1 servers return no score field -> .get() yields None -> kept,
+    # which reproduces the unfloored baseline behavior exactly.
+    texts = [
+        r.get("text", "")
+        for r in data.get("results", [])
+        if r.get("score") is None or r["score"] >= floor
+    ]
     return texts, ms
 
 
@@ -173,6 +182,12 @@ def main() -> int:
     )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument(
+        "--floor",
+        type=float,
+        default=0.30,
+        help="Similarity floor mirroring client prefetch (0 = raw server results)",
+    )
     parser.add_argument("--no-embed", action="store_true", help="Skip embed (tests only)")
     args = parser.parse_args()
 
@@ -196,7 +211,8 @@ def main() -> int:
             else:
                 embedding = [0.0] * 384
             texts, ms = search_http(
-                client, args.base_url, args.api_key, gq.query, embedding, args.top_k
+                client, args.base_url, args.api_key, gq.query, embedding, args.top_k,
+                floor=args.floor,
             )
             latencies.append(ms)
             qr = evaluate_query(gq, texts)
