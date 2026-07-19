@@ -107,6 +107,7 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 | `RUNBOOK.md` | Production deployment checklist (Steps 1–7) |
 | `ADVERSARIAL_REVIEW.md` | Code/doc audit @ `bc3c2d5` — **REQUEST CHANGES** |
 | `FIX_PLAN.md` | Per-issue verify → fix → done → test |
+| `JUNIOR_DEV_TASKS.md` | Step-by-step PR tasks for implementers |
 | `SECURITY_REVIEW.md` | Threat model — 0 Critical, 2 High |
 | `phase0_baseline.md` | Baseline capture — **start here** |
 | `baseline.md` | Frozen before-numbers (filled by Phase 0) |
