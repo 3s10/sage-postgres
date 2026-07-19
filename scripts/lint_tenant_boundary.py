@@ -19,6 +19,19 @@ SAFE_DB_FUNCTIONS = frozenset({
     "src/sage_db.py::set_tenant",
     # Only called with `conn` from db_transaction; sets transaction-local GUC.
     "src/sage_mcp_server.py::_tune_hnsw_ef_search",
+    # Retrieval arms (NapMem Phase 1): only called with `conn` from a
+    # db_transaction block in memory_search / memory_context.
+    "src/sage_mcp_server.py::_vector_rows",
+    "src/sage_mcp_server.py::_keyword_rows",
+})
+
+# Files exempt from the lexical check because they use a different (audited)
+# tenancy model than the request path. The consolidation worker holds a
+# per-profile advisory lock and calls set_tenant() inside every transaction;
+# it connects as sage_app (no BYPASSRLS), so even a missed tenant GUC cannot
+# cross tenants — RLS simply returns zero rows. See docs/napmem/phase2_records.md.
+SAFE_DB_FILES = frozenset({
+    "src/sage_consolidate.py",
 })
 
 
@@ -102,6 +115,8 @@ class TenantBoundaryChecker(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if isinstance(node.func, ast.Attribute) and node.func.attr in DB_METHODS:
+            if self.filename in SAFE_DB_FILES:
+                return
             if self._is_sqlite_target(node.func.value):
                 return
             if self.in_safe_function:
@@ -118,7 +133,8 @@ def main() -> int:
     bad: list[str] = []
     for p in Path("src").rglob("*.py"):
         tree = ast.parse(p.read_text())
-        checker = TenantBoundaryChecker(str(p))
+        # normalize so Windows dev machines match CI (allowlists use "/")
+        checker = TenantBoundaryChecker(str(p).replace("\\", "/"))
         for stmt in tree.body:
             checker.visit(stmt)
         bad.extend(checker.bad)

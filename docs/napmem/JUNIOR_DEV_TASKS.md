@@ -6,18 +6,23 @@
 
 Each task below is one pull request. Work **top to bottom** — later tasks depend on earlier ones.
 
-## Merge order
+## Merge order — ✅ ALL MERGED 2026-07-19
 
-| Order | PR | Issue | Notes |
+| Order | PR | Issue | Status |
 |---|---|---|---|
-| 1 | [#14](https://github.com/3s10/sage-postgres/pull/14) | #8 | Schema + CI — merge first |
-| 2 | [#17](https://github.com/3s10/sage-postgres/pull/17) | #11 | Auth IP — independent, can merge anytime |
-| 3 | [#15](https://github.com/3s10/sage-postgres/pull/15) | #9 | Worker — after #14 |
-| 4 | [#16](https://github.com/3s10/sage-postgres/pull/16) | #10 | Conversation ensure — after #14 |
-| 5 | [#18](https://github.com/3s10/sage-postgres/pull/18) | #12 | P1 improvements — after #14 |
-| 6 | [#19](https://github.com/3s10/sage-postgres/pull/19) | #13 | Checkpoint tie-break — after #15 |
+| 1 | [#14](https://github.com/3s10/sage-postgres/pull/14) | #8 | ✅ merged `c508f1b` |
+| 2 | [#17](https://github.com/3s10/sage-postgres/pull/17) | #11 | ✅ merged `bd03e1d` |
+| 3 | [#20](https://github.com/3s10/sage-postgres/pull/20) (recreated from #15) | #9 | ✅ merged `8dcb81e` |
+| 4 | [#21](https://github.com/3s10/sage-postgres/pull/21) (recreated from #16) | #10 | ✅ merged `9734a40` |
+| 5 | [#22](https://github.com/3s10/sage-postgres/pull/22) (recreated from #18) | #12 | ✅ merged `a58be8d` |
+| 6 | [#19](https://github.com/3s10/sage-postgres/pull/19) | #13 | ✅ merged `bd5631b` |
 
-After #14 merges, rebase PRs #15/#16/#18/#19 onto `main` and retarget base branch from stacked branches to `main`.
+All six issues (#8–#13) auto-closed. Follow-up fix `09738bf`: profile-doc TTL
+sentinel broke on low-uptime hosts — caught by the CI suite #14 enabled.
+
+> Process note for future stacked trains: deleting a merged PR's branch CLOSES
+> any open PRs based on it (that's why #15/#16/#18 became #20/#21/#22).
+> Retarget children to `main` BEFORE deleting the parent branch.
 
 **Branch naming:** `fix/napmem-<short-name>` (e.g. `fix/napmem-schema-ci`)
 
