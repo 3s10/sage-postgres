@@ -2,8 +2,13 @@
 
 **Goal:** stop throwing away evidence at the client, and stop missing exact-term matches at the server.
 **Files touched:** `client/hermes/memory_provider/__init__.py`, `src/sage_mcp_server.py`, new `schema/09_fts.sql`.
-**Depends on:** nothing (but capture the Phase 5 baseline BEFORE merging this).
-**Feature flag:** `SAGE_HYBRID_SEARCH` (server env; `on`/`off`, default `off` until acceptance passes).
+**Depends on:** Phase 0 baseline captured (`phase0_baseline.md`).
+**Feature flags:** `SAGE_HYBRID_SEARCH` (server; `on`/`off`, default `off` until acceptance).
+
+**Also in Phase 1 (from plan review):**
+- Task 1.3 — `prefetch` uses `/memory/context` with `conversation_id` when available (recency queries).
+- Task 1.4 — Drop facts below `SIMILARITY_FLOOR` (0.55) in prefetch formatting.
+- Task 1.2 applies hybrid RRF to **both** `memory_search` and `memory_context` fact queries.
 
 ---
 

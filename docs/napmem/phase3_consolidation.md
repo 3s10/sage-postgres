@@ -1,8 +1,11 @@
-# Phase 3 — Topic Tracks + Profile Doc (the upper pyramid)
+# Phase 3 — Profile Doc + Topic Tracks (the upper pyramid)
 
-**Goal:** derive the two upper memory layers from the Phase 2 record stream: **topic tracks** (medium-range narratives around recurring topics) and a single **profile doc** (stable global summary). Inject the profile doc into every agent's prompt — it's the cheapest, highest-leverage personalization: constant-size context, no retrieval needed.
+**Goal:** derive the two upper memory layers from the Phase 2 record stream.
+
+**Build order (reordered for ROI):** Tasks **3.3 + 3.5 (profile doc)** before **3.1 + 3.2 (topic tracks)**. Profile doc is one cheap LLM call, always injected, high leverage; tracks need stable typed facts first.
+
 **Files touched:** `src/sage_consolidate.py` (extend), `src/sage_mcp_server.py` (3 small endpoints), `client/hermes/memory_provider/__init__.py` (prefetch prepend), new `schema/11_tracks.sql`.
-**Depends on:** Phase 2 (records and the worker must exist).
+**Depends on:** Phase 2b (records and worker must exist).
 
 ---
 

@@ -1,9 +1,28 @@
 # Phase 2 — Typed Records, Reconciliation, Provenance
 
-**Goal:** stop dumping raw turns into the fact store. Live turns flow into the episodic store (layer 1); a background worker extracts compact **typed** facts (layer 2) with **provenance** links back to the source messages, and **reconciles** each new fact against what's already stored (store / skip / update / merge).
-**Files touched:** `client/hermes/memory_provider/__init__.py`, `src/sage_types.py`, new `schema/10_records.sql`, new `src/sage_consolidate.py`, new `src/sage_llm.py`, tests.
-**Depends on:** nothing from Phase 1 (they compose but don't depend).
-**This is the core phase.** Everything in Phases 3–4 builds on it.
+**Goal:** stop dumping raw turns into the fact store as the only memory path. Live turns flow into the episodic store; a background worker extracts compact **typed** facts with **provenance** and **reconciliation**.
+
+**Split into three sub-phases** to avoid a retrieval cliff:
+
+| Sub-phase | `sync_turn` behavior | Search default |
+|---|---|---|
+| **2a** | Episodic messages + legacy `agent_memory` fact (dual-write) | unchanged |
+| **2b** | Episodic only; worker produces typed facts | unchanged |
+| **2c** | Episodic only; stop turn blobs | exclude `agent_memory` when `SAGE_EXCLUDE_LEGACY=on` |
+
+**Flags:** `SAGE_LEGACY_TURN_FACTS=on|off` (client, default `on` until 2c). `SAGE_EXCLUDE_LEGACY=on|off` (server, Phase 2c).
+
+**Spec bug fixes (required in 2b):**
+- **Conversation upsert:** `POST /api/v1/conversations/ensure` sets `hermes_session_id` column (not metadata only).
+- **Extraction type mapping:** LLM `fact` → stored `concept`; `event`/`preference`/`instruction` as-is.
+- **`text_hash`:** recompute on every insert; update/merge always insert new row + supersede (never UPDATE text in place).
+- **Checkpoint:** `(last_message_created_at, last_message_id)` tuple, not timestamp alone.
+
+**Files touched:** `client/hermes/memory_provider/__init__.py`, `src/sage_types.py`, `src/sage_mcp_server.py`, new `schema/10_records.sql`, new `src/sage_consolidate.py`, new `src/sage_llm.py`, tests.
+
+**Depends on:** Phase 0 complete; composes with Phase 1 but does not require it.
+
+**This is the core phase.** Everything in Phases 3–4 builds on 2b.
 
 ---
 
@@ -14,20 +33,18 @@ Today:
 agent turn ──sync_turn──> POST /memory/store  (raw 2-message blob becomes a "fact")
 ```
 
-After Phase 2:
+After Phase 2a (dual-write):
 ```
-agent turn ──sync_turn──> POST /conversations/{id}/messages   (x2: user msg, assistant msg)
+agent turn ──sync_turn──> POST /conversations/{id}/messages (x2)
+                     └──> POST /memory/store (agent_memory)   [until 2c]
                                         │
-                    (background, every SAGE_CONSOLIDATE_INTERVAL seconds)
+                    (background, Phase 2b+)
                                         ▼
                           src/sage_consolidate.py worker
-                          1. read messages since checkpoint
-                          2. LLM: extract typed records (fact/event/preference/instruction)
-                          3. for each record: reconcile vs existing similar facts
-                             (store / skip / update / merge — LLM decides, code enforces)
-                          4. insert reconciled facts WITH source_message_ids
-                          5. advance checkpoint (same transaction)
+                          ...
 ```
+
+After Phase 2c: remove the `/memory/store` branch; default search excludes `agent_memory`.
 
 Why a background worker and not inline extraction in `sync_turn`?
 - Extraction is an LLM call (seconds). `sync_turn` runs in the agent's turn loop; it must stay at "one HTTP POST" cheap.
@@ -69,10 +86,11 @@ ALTER TABLE facts ADD COLUMN IF NOT EXISTS superseded_by UUID NULL REFERENCES fa
 
 CREATE INDEX IF NOT EXISTS idx_facts_status ON facts(profile_id, status);
 
--- 3. Worker checkpoint: strictly monotonic progress marker per profile.
+-- 3. Worker checkpoint: monotonic (created_at, message_id) per profile.
 CREATE TABLE IF NOT EXISTS consolidation_state (
     profile_id UUID PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
     last_message_created_at TIMESTAMPTZ NOT NULL DEFAULT 'epoch',
+    last_message_id UUID NULL,
     records_since_topic_update INT NOT NULL DEFAULT 0,   -- used by Phase 3
     records_since_profile_update INT NOT NULL DEFAULT 0, -- used by Phase 3
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -85,7 +103,7 @@ CREATE POLICY consolidation_state_rls ON consolidation_state FOR ALL
     WITH CHECK (profile_id = NULLIF(current_setting('app.current_profile_id', true), '')::UUID);
 ```
 
-Also update `src/sage_types.py::FactType` — add `EVENT = "event"`, `PREFERENCE = "preference"`, `INSTRUCTION = "instruction"`. The docstring says it mirrors the schema CHECK; keep that true. Add the new fact types to whatever `schema/verify_schema.sql` asserts (read it; extend its checks).
+Also update `src/sage_types.py::FactType` — add `EVENT`, `PREFERENCE`, `INSTRUCTION`. Map extraction type `fact` → store as `concept` in `_store_record`.
 
 ### Retrieval must respect `status`
 Grep `src/sage_mcp_server.py` for every `FROM facts` query (`memory_search`, `memory_context`, `memory_retrieve`) and add `WHERE f.status = 'active'` (or `AND f.status = 'active'`). **Exception:** `memory_retrieve` (fetch by id) should return superseded facts too, but include `status` and `superseded_by` in its response — that's the provenance-inspection path.
@@ -112,7 +130,7 @@ def _ensure_conversation(self, session_id: str) -> str | None:
 ```
 Block-by-block:
 1. If `self._conversation_id` is set, return it (one conversation per provider lifetime/session).
-2. POST `/api/v1/conversations` with `{"title": f"hermes {session_id or 'session'}", "source": self._agent_id, "metadata": {"hermes_session_id": session_id}}`.
+2. POST `/api/v1/conversations/ensure` with `{"hermes_session_id": session_id, "title": ..., "source": self._agent_id}` — upserts by session id (see Phase 2 spec bug fix; do not blind-create duplicates).
 3. Cache and return `data["conversation_id"]` (read `create_conversation` in the server to confirm the response key — verify, don't guess).
 4. On any exception: `logger.debug`, return `None`. Caller treats `None` as "skip this turn's sync"; next turn retries. A dropped turn is acceptable; a crashed agent turn is not.
 
@@ -124,7 +142,7 @@ def sync_turn(self, user_content: str, assistant_content: str, *, session_id: st
 3. POST `/api/v1/conversations/{conv_id}/messages` twice, wrapped in one try/except:
    - `{"role": "user", "content": user_content}`
    - `{"role": "assistant", "content": assistant_content}`
-4. **Delete** the old fact-store call. Raw turns are no longer facts. (The worker will make facts out of them.)
+4. **Phase 2a:** keep legacy fact-store call until 2c. **Phase 2c:** delete the `/memory/store` branch.
 5. Exceptions: `logger.debug`, return. Same never-break-a-turn rule as everywhere else in this file.
 
 Notes:

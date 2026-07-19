@@ -1,0 +1,8 @@
+{"query": "What is the SAGE memory service backed by?", "expect_substrings": ["PostgreSQL", "Postgres"], "category": "paraphrase", "notes": "Seed with facts matching your profile; edit before baseline run"}
+{"query": "sage-postgres", "expect_substrings": ["sage"], "category": "exact", "notes": "Exact repo name — store a fact mentioning sage-postgres"}
+{"query": "What is my pet iguana's name?", "expect_substrings": [], "category": "negative", "notes": "Should not hallucinate; empty or irrelevant top-5 is correct"}
+{"query": "What embedding model does SAGE use?", "expect_substrings": ["MiniLM"], "category": "exact", "notes": "all-MiniLM-L6-v2 / 384-dim"}
+{"query": "How does Hermes connect to long-term memory?", "expect_substrings": ["SAGE"], "category": "paraphrase", "notes": "MemoryProvider / HTTP API"}
+{"query": "Did I attend a salsa fundraiser?", "expect_substrings": ["salsa"], "category": "event_vs_preference", "notes": "Event only — must not imply user loves salsa"}
+{"query": "Do I love salsa dancing?", "expect_substrings": [], "category": "event_vs_preference", "notes": "Preference — empty unless explicitly stored"}
+{"query": "What did we decide in the last turn?", "expect_substrings": [], "category": "recency", "notes": "Needs episodic/context path; may fail on vector-only baseline — documents improvement target"}

@@ -36,7 +36,7 @@ Plus: hybrid (keyword + vector) retrieval, provenance links from every fact back
 **WHY NOT** the paper's headline feature (RL-trained navigation)?
 The paper's own ablation: an **untrained** small model given memory tools scored *worse* than passive retrieval (48.4 vs 54.1 avg). Our fleet is mostly small local models (Qwen/Llama via Lemonade). We cannot GRPO-train them. Therefore: passive retrieval stays the default for every agent; navigation tools ship dark and are enabled per-agent only for frontier/large models (Phase 4).
 
-**WHEN** does each piece land? Five phases, strictly ordered (see PLAN.md). Each phase is independently shippable and independently revertible. Phase 1 is pure quick-wins; Phase 2 is the core change; Phases 3–4 build on 2; Phase 5 proves the whole thing didn't make anything slower.
+**WHEN** does each piece land? Phase 0 (baseline) first, then Phases 1–5 (see PLAN.md). Phase 0 captures before-numbers; Phase 1 is quick-wins; Phase 2 splits into dual-write (2a), worker (2b), retire blobs (2c); Phases 3–4 build on 2; Phase 5 compares against Phase 0.
 
 **WHERE** does the code live?
 - Server + worker: `src/` on the SAGE host (same machine as Postgres + FastAPI).
@@ -63,14 +63,19 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 - **No tenancy changes.** Profiles, RLS, API keys, PII guard, rate limiting all stay exactly as they are. Every new table gets the same RLS pattern.
 - **No change to the embedding model** (MiniLM-384). Changing it invalidates every stored vector; separate project.
 
-## 4. Success Metrics (measured by Phase 5 harness)
+## 4. Success Metrics (baseline in Phase 0; final compare in Phase 5)
 
-| Metric | Baseline (measure first!) | Target |
+| Metric | Baseline (Phase 0) | Target |
 |---|---|---|
-| Retrieval hit@5 on golden query set | TBD in Phase 5, step 1 | +15% relative |
+| Retrieval hit@5 on golden query set | TBD in Phase 0 | +15% relative |
+| precision@5 on golden query set | TBD | +10% relative |
+| empty-correct rate (negative queries) | TBD | ≥90% |
 | Fact-store growth per 1,000 turns | TBD | −30% or better |
-| `prefetch` p95 latency | TBD (~current) | No regression (±10%) |
+| `prefetch` p95 latency | TBD | No regression (±10%) |
 | Facts with provenance links | 0% | 100% of newly extracted facts |
+| New `agent_memory` facts/week after 2c | TBD | 0 |
+| Worker extraction quality (human ≥4) | n/a | ≥85% of first 100 |
+| Memory tool calls on no-memory tasks | n/a | ≤2 per turn (Phase 4) |
 | Worker cycle survives crash/restart | n/a | Yes (checkpoint-resume proven by test) |
 
 ## 5. Risks & Mitigations
@@ -81,14 +86,15 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 | Reconciliation merges two facts that shouldn't merge | Conservative prompt (default action: `store`); `superseded_by` keeps the old row — nothing is hard-deleted, so every merge is reversible. |
 | Worker and live writes race | Per-profile Postgres advisory lock (pattern already exists: `hermes_ingest._acquire_profile_lock`). |
 | Event evidence upgraded to stable preference (paper's failure case) | `event` and `preference` are distinct fact types; extraction prompt explicitly forbids inferring preferences from single events. |
-| Tool-enabled small model spams memory calls | Tools ship dark (`SAGE_TOOL_TIER=off` default); per-agent opt-in; Phase 4 acceptance includes a no-spurious-calls check. |
+| Tool-enabled small model spams memory calls | Tools ship dark (`SAGE_TOOL_TIER=off` default); per-agent opt-in; hard cap 2 tool calls/turn in Phase 4 dispatch. |
+| Retrieval cliff when turn blobs stop before worker catches up | Phase 2a dual-write: keep `agent_memory` until 2b quality gate passes; 2c retires blobs. |
 | Migration breaks existing rows | All migrations are additive (new columns with defaults, new tables). Rollback = feature-flag off; columns can stay. |
 
 ## 6. Assumptions (correct these before Phase 2 starts)
 
 1. The consolidation worker runs on the SAGE host and reaches Lemonade at an OpenAI-compatible `/v1/chat/completions` URL set by `SAGE_LLM_URL`.
 2. Agents currently authenticate to one shared profile (or a small number); the worker iterates all profiles it finds — per-profile behavior is identical either way.
-3. The Hermes `MemoryProvider` plugin interface supports returning tool schemas and receiving tool-execution callbacks (Phase 4 requires verifying this against the Hermes harness source before implementation).
+3. The Hermes `MemoryProvider` plugin interface supports returning tool schemas and receiving tool-execution callbacks — **verified in Phase 0** (`scripts/verify_hermes_memory_contract.py`); re-check before Phase 4 ships.
 4. Existing `agent_memory` turn-blob facts are left in place; optional cleanup is a Phase 5 stretch task.
 
 ## 7. Document Map
@@ -96,10 +102,11 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 | File | Contents |
 |---|---|
 | `PRD.md` | This document — why, what, success criteria |
-| `PRD-IMPROVEMENTS.md` | Plan amendments — Phase 0, spec bug fixes, retrieval cliff, verification |
-| `PLAN.md` | Phase ordering, dependencies, rollout/rollback |
-| `phase1_retrieval.md` | Truncation fix + hybrid FTS/vector search |
-| `phase2_records.md` | Live episodic writes, typed extraction, reconciliation worker, provenance |
-| `phase3_consolidation.md` | Topic tracks + profile doc |
-| `phase4_navigation.md` | Opt-in memory tools for capable agents |
-| `phase5_verification.md` | Measurement harness, rollout, rollback, cleanup |
+| `PLAN.md` | Phase ordering (0, 1, 2a–c, 3–5), rollout/rollback |
+| `phase0_baseline.md` | Baseline capture — **start here** |
+| `baseline.md` | Frozen before-numbers (filled by Phase 0) |
+| `phase1_retrieval.md` | Truncation, hybrid search, context prefetch, threshold |
+| `phase2_records.md` | Dual-write, worker, provenance, retire blobs |
+| `phase3_consolidation.md` | Profile doc, then topic tracks |
+| `phase4_navigation.md` | Opt-in tools + 2-call cap |
+| `phase5_verification.md` | Compare vs Phase 0, ops cleanup |

@@ -1,74 +1,91 @@
 # Phased Plan: SAGE Memory Pyramid Restructure
 
-Read `PRD.md` first. Each phase below is independently shippable, independently revertible, and gated by its own acceptance criteria. Do not start a phase until the previous phase's acceptance criteria pass — except Phase 1, which can run in parallel with nothing.
+Read `PRD.md` first, then complete **`phase0_baseline.md`** before merging Phase 1.
+
+Each phase is independently shippable, independently revertible, and gated by acceptance criteria.
 
 ## Phase overview
 
 | Phase | Name | Touches | Risk | New schema | Spec |
 |---|---|---|---|---|---|
-| 1 | Retrieval quick wins | client `prefetch`, server `/memory/search` | Low | `09_fts.sql` | `phase1_retrieval.md` |
-| 2 | Typed records + provenance | client `sync_turn`, new worker `src/sage_consolidate.py` | Medium | `10_records.sql` | `phase2_records.md` |
-| 3 | Topic tracks + profile doc | worker, 3 new server endpoints, client `prefetch` | Medium | `11_tracks.sql` | `phase3_consolidation.md` |
-| 4 | Navigation tools (opt-in) | client `get_tool_schemas` + dispatch | Low (ships dark) | none | `phase4_navigation.md` |
-| 5 | Verification + rollout | `scripts/`, measurement, cleanup | Low | none | `phase5_verification.md` |
+| **0** | Measure & de-risk | `scripts/`, `docs/napmem/baseline.md` | Low | none | `phase0_baseline.md` |
+| 1 | Retrieval quick wins | client `prefetch`, server search + context | Low | `09_fts.sql` | `phase1_retrieval.md` |
+| 2a | Episodic dual-write | client `sync_turn` | Medium | (uses `04_episodic`) | `phase2_records.md` |
+| 2b | Worker + typed facts | `sage_consolidate.py`, schema | Medium | `10_records.sql` | `phase2_records.md` |
+| 2c | Retire turn blobs | client + server search defaults | Low | none | `phase2_records.md` |
+| 3 | Profile doc, then tracks | worker, endpoints, client | Medium | `11_tracks.sql` | `phase3_consolidation.md` |
+| 4 | Navigation tools (opt-in) | client tools + dispatch | Low (ships dark) | none | `phase4_navigation.md` |
+| 5 | Verify vs Phase 0 | `results.md`, ops docs | Low | none | `phase5_verification.md` |
 
 ## Dependency graph
 
 ```
-Phase 1 ──────────────────────────┐
-                                  ├──> Phase 5 (verifies everything)
-Phase 2 ──> Phase 3 ──> Phase 4 ──┘
+Phase 0 ──> Phase 1 ─────────────────────────┐
+              │                               │
+              └──> Phase 2a ──> 2b ──> 2c ──> Phase 3 ──> Phase 4 ──> Phase 5
 ```
 
-- Phase 1 is independent of everything. Ship it first; it is the fastest user-visible improvement.
-- Phase 2 is the foundation: live episodic writes + the extraction worker. Phases 3 and 4 are meaningless without it.
-- Phase 3 extends the Phase 2 worker; do not build tracks before records exist.
-- Phase 4 only exposes (via tools) data that Phases 1–3 created. It ships dark.
-- Phase 5, step 1 (baseline measurement) must actually run **before Phase 1 merges** — you cannot prove "no regression" without a baseline. It is listed last because its bulk (final evaluation) comes last.
+- **Phase 0 blocks Phase 1.** No regression claims without baseline.
+- Phase 1 is independent of Phase 2+ but should follow Phase 0.
+- **Phase 2a** writes episodic messages while keeping legacy `agent_memory` facts (no retrieval cliff).
+- **Phase 2b** adds worker + typed facts; validate on one profile before fleet.
+- **Phase 2c** stops turn blobs and excludes them from default search.
+- Phase 3 builds profile doc **before** topic tracks (higher ROI first).
+- Phase 4 ships dark; Hermes contract verified in Phase 0.
+- Phase 5 compares against frozen Phase 0 numbers only.
 
-## Ordering rationale (why this order and not another)
+## Ordering rationale
 
-1. **Baseline first** (Phase 5 step 1): capture current hit@5, latency, storage numbers while the system is untouched.
-2. **Quick wins next** (Phase 1): two contained changes, no worker, no new process. Confidence builder and immediate quality lift.
-3. **Core change** (Phase 2): the biggest phase. Everything after depends on typed records existing.
-4. **Derived layers** (Phase 3): pure background work; adds the cheap always-on profile context.
-5. **Optional navigation** (Phase 4): smallest code, ships disabled, enabled per-agent by hand.
-6. **Prove it** (Phase 5): re-run the baseline harness, compare, decide rollout/rollback per agent.
+1. **Baseline first (Phase 0):** hit@5, latency, storage on untouched system.
+2. **Quick wins (Phase 1):** truncation, hybrid search, context path, similarity threshold.
+3. **Dual-write (2a):** episodic store live without losing retrieval.
+4. **Core worker (2b):** typed facts + provenance + reconciliation.
+5. **Retire blobs (2c):** after extraction quality gate passes.
+6. **Upper pyramid (3):** profile doc, then topic tracks.
+7. **Optional navigation (4):** tools for capable models only.
+8. **Prove it (5):** re-run harness, write verdict.
 
 ## Rollout strategy
 
-- **Server changes** (Phases 1–3) deploy once on the SAGE host. All are backward-compatible: old clients keep working unchanged against the new server. Deploy server before clients, always.
-- **Client changes** (Phases 1, 2, 3, 4) roll out per agent host via the existing installer (`client/hermes/memory_provider/install_memory_provider.ps1` / `install_connector.sh`). Roll one agent first (suggest: the Windows Hermes instance), watch for a day, then the rest.
-- **Worker** (Phases 2–3) is one process on the SAGE host. Run it manually with `--once` during development; install as a scheduled task/systemd timer only after Phase 2 acceptance passes.
-- **Feature flags** (all env vars, no code changes to flip):
-  - `SAGE_HYBRID_SEARCH=on|off` (server, Phase 1) — off = old vector-only behavior.
-  - `SAGE_CONSOLIDATE_INTERVAL` (worker, Phase 2) — unset/0 = worker exits immediately (single-run mode is `--once`).
-  - `SAGE_TOOL_TIER=off|full` (client, Phase 4) — off is the default forever; full is per-agent opt-in.
+- **Server first** for Phases 1–3; old clients keep working.
+- **Client rollout** per agent via existing installer scripts; one agent first, watch 24h.
+- **Worker:** manual `--once` during 2b; schedule only after acceptance.
+- **Feature flags:**
+  - `SAGE_HYBRID_SEARCH=on|off` (server, Phase 1)
+  - `SAGE_LEGACY_TURN_FACTS=on|off` (client, 2a on → 2c off)
+  - `SAGE_EXCLUDE_LEGACY=on|off` (server, Phase 2c)
+  - `SAGE_CONSOLIDATE_INTERVAL` (worker, Phase 2b)
+  - `SAGE_TOOL_TIER=off|full` (client, Phase 4)
 
 ## Rollback per phase
 
-| Phase | Rollback action | Data cleanup needed? |
+| Phase | Rollback | Data loss? |
 |---|---|---|
-| 1 | `SAGE_HYBRID_SEARCH=off`; revert client file | No — `text_tsv` column is inert |
-| 2 | Stop worker; revert client file (turns resume flowing as raw facts) | No — extracted facts are valid facts; `messages` rows are valid history |
-| 3 | Stop worker's track/profile steps (flag or revert); client stops prepending profile block | No — tables sit inert |
+| 0 | Re-run baseline | No |
+| 1 | `SAGE_HYBRID_SEARCH=off`; revert client | No |
+| 2a | Revert client to turn-blob only | No |
+| 2b | Stop worker | No — facts + messages remain |
+| 2c | `SAGE_LEGACY_TURN_FACTS=on`; `SAGE_EXCLUDE_LEGACY=off` | No |
+| 3 | Stop worker track/profile steps | No |
 | 4 | `SAGE_TOOL_TIER=off` | No |
 
-Nothing in this plan hard-deletes data. Reconciliation *supersedes* (marks + links) rather than deletes, so every automated decision is inspectable and reversible.
+## Estimated effort (junior dev)
 
-## Estimated effort (junior dev, with these specs)
+| Phase | Est. |
+|---|---|
+| 0 | 1–2 days |
+| 1 | 1–2 days |
+| 2a | 1 day |
+| 2b | 4–6 days |
+| 2c | 0.5 day |
+| 3 | 2–3 days |
+| 4 | 1–2 days |
+| 5 | 1–2 days |
 
-| Phase | Est. | Notes |
-|---|---|---|
-| 1 | 1–2 days | Half is testing the RRF SQL |
-| 2 | 4–6 days | Worker + prompts + tests; the LLM plumbing is the long pole |
-| 3 | 2–3 days | Reuses all Phase 2 plumbing |
-| 4 | 1–2 days | Plus verifying the Hermes plugin tool API (assumption #3 in PRD) |
-| 5 | 2 days | Harness + final report |
+## Definition of done
 
-## Definition of done (whole project)
-
+- Phase 0 baseline captured in `docs/napmem/baseline.md`.
 - All phase acceptance criteria pass.
-- Phase 5 report shows: hit@5 improved, storage growth reduced, prefetch latency within ±10% of baseline.
-- CI (`.github/workflows/ci.yml`) green with new tests included.
-- `README`/ops docs updated with: worker deployment, new env vars, new endpoints.
+- Phase 5 report: hit@5 improved, storage growth reduced, prefetch p95 within ±10% of baseline.
+- CI green including `tests/test_phase0_harness.py`.
+- README/ops docs list new env vars and worker deployment.

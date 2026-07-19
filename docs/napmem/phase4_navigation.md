@@ -23,9 +23,11 @@ An untrained small model with memory tools is *worse* than no tools at all: it n
 
 ---
 
-## Task 4.1 — Verify the Hermes plugin tool contract (do this FIRST)
+## Task 4.1 — Confirm Phase 0 Hermes contract still holds
 
-PRD assumption #3: the Hermes `MemoryProvider` interface supports tools. `get_tool_schemas` exists and returns `[]` today, which strongly implies the harness consumes it — but *how tool calls are dispatched back* to the provider must be confirmed before writing code.
+Phase 0 runs `scripts/verify_hermes_memory_contract.py`. Re-run before Phase 4 merge and confirm dispatch method name matches implementation below.
+
+PRD assumption #3: the Hermes `MemoryProvider` interface supports tools. `get_tool_schemas` exists and returns `[]` today — verify how the harness dispatches tool calls back to the provider before implementing `execute_tool`.
 
 Steps:
 1. Open the Hermes harness source (Windows instance: `%LOCALAPPDATA%\hermes`; the `MemoryProvider` base class the plugin imports — see the `from ... import MemoryProvider` line at the top of `client/hermes/memory_provider/__init__.py`).
@@ -68,8 +70,9 @@ Deliberate omissions (YAGNI until Phase 5 data argues otherwise):
 - No write/delete tools — memory writing stays the consolidation worker's job. An agent that can delete memories is a footgun with no paper evidence of benefit.
 
 ### `system_prompt_block` addition (tier=full only)
-Append: *"Memory tools are available. The auto-injected context answers most questions — reach for tools only when it is insufficient, prefer topic tracks for cross-session questions, and stop as soon as you have enough evidence. Use at most 4 memory tool calls per answer."*
-The 4-call budget mirrors the paper's inference budget. Client-side hard enforcement is skipped (harness may not expose a hook); the instruction + Phase 4 acceptance check is the guard. `# ponytail: soft budget via prompt; hard cap needs harness support — file against Hermes if abuse shows up in Phase 5 measurements.`
+Append: *"Memory tools are available… Use at most **2** memory tool calls per answer."*
+
+**Hard cap:** enforce max **2 memory tool calls per agent turn** in client `execute_tool` dispatch (count per turn, reset each turn). Do not rely on prompt alone.
 
 ---
 
