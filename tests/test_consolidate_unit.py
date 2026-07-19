@@ -116,3 +116,28 @@ class TestCheckpointCursor:
         ]
         last = max(batch, key=lambda t: (t.created_at, uuid_mod.UUID(t.assistant_msg_id)))
         assert last.assistant_msg_id == "00000000-0000-4000-8000-000000000002"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_returns_deferred_when_llm_fails(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from sage_consolidate import reconcile_record
+    from sage_llm import LlmError
+
+    async def fake_similar(*_args, **_kwargs):
+        return [{"id": "old-id", "similarity": 0.9, "text": "existing", "source_message_ids": []}]
+
+    monkeypatch.setattr("sage_consolidate._similar_active", fake_similar)
+
+    def llm_fail(*_args, **_kwargs):
+        raise LlmError("down")
+
+    embedder = MagicMock()
+    embedder.generate.return_value = [0.1] * 384
+
+    action = await reconcile_record(
+        MagicMock(), llm_fail, embedder, "profile-id",
+        {"type": "fact", "text": "new fact", "source_message_ids": ["u1"]},
+    )
+    assert action == "deferred"
