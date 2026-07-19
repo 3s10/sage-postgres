@@ -103,7 +103,7 @@ def test_reingest_is_idempotent(tmp_path):
                 uuid.UUID(profile_id),
                 f"reingest-{profile_id[:8]}",
                 f"ri{profile_id.replace('-', '')[:14]}",
-                "hash-not-used-for-ingest-test",
+                f"ingest-test-{profile_id}",
             )
         finally:
             await schema_conn.close()
@@ -113,14 +113,14 @@ def test_reingest_is_idempotent(tmp_path):
             map1 = await ingest_sessions(str(db), profile_id, pg_conn)
             map2 = await ingest_sessions(str(db), profile_id, pg_conn)
             assert map1 == map2
+            assert len(map1) == 1
+            from sage_db import set_tenant
+
             async with pg_conn.transaction():
-                await pg_conn.execute(
-                    "SELECT set_config('app.current_profile_id', $1, true)",
-                    profile_id,
-                )
+                await set_tenant(pg_conn, profile_id)
                 row = await pg_conn.fetchrow(
                     "SELECT COUNT(*) AS c FROM conversations WHERE profile_id = $1::uuid",
-                    profile_id,
+                    uuid.UUID(profile_id),
                 )
             assert row["c"] == 1
         finally:
