@@ -159,6 +159,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         # Set by Phase 2a episodic dual-write; scopes /memory/context recency
         # to this session's conversation when present.
         self._conversation_id: str | None = None
+        self._session_id: str = ""
         self._profile_doc: str = ""
         self._profile_doc_fetched_at: float = 0.0
         self._tool_handlers = {
@@ -195,6 +196,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
     def initialize(self, session_id: str, **kwargs) -> None:
         self._cfg = _load_env()
         self._agent_id = self._cfg.get("SAGE_AGENT_ID", "hermes")
+        if session_id != self._session_id:
+            self._conversation_id = None
+        self._session_id = session_id or ""
         logger.info("SAGE Postgres memory provider initialized (session %s)", session_id)
 
     def system_prompt_block(self) -> str:
@@ -292,10 +296,12 @@ class SagePostgresMemoryProvider(MemoryProvider):
         if self._conversation_id:
             return self._conversation_id
         try:
-            data = _request(self._cfg, "POST", "/api/v1/conversations", {
-                "title": f"hermes {session_id or 'session'}",
+            sid = session_id or "default"
+            data = _request(self._cfg, "POST", "/api/v1/conversations/ensure", {
+                "hermes_session_id": sid,
+                "title": f"hermes {sid}",
                 "source": self._agent_id,
-                "metadata": {"hermes_session_id": session_id or ""},
+                "metadata": {},
             })
             self._conversation_id = data.get("conversation_id") or data.get("id")
             return self._conversation_id
