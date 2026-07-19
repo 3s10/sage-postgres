@@ -161,6 +161,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         self._conversation_id: str | None = None
         self._profile_doc: str = ""
         self._profile_doc_fetched_at: float = 0.0
+        self._tool_calls_this_turn: int = 0
         self._tool_handlers = {
             "sage_search_memory": self._tool_search_memory,
             "sage_get_messages": self._tool_get_messages,
@@ -207,7 +208,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
                 " Memory tools are available. The auto-injected context answers most "
                 "questions — reach for tools only when it is insufficient, prefer topic "
                 "tracks for cross-session questions, and stop as soon as you have enough "
-                "evidence. Use at most 4 memory tool calls per answer."
+                "evidence. Use at most 2 memory tool calls per answer."
             )
         return base
 
@@ -306,6 +307,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "") -> None:
         if not self._cfg:
             return
+        self._tool_calls_this_turn = 0
 
         # Phase 2a: raw turns flow into the episodic store (layer 1). The
         # consolidation worker extracts typed facts from here (Phase 2b).
@@ -352,6 +354,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
         handler = self._tool_handlers.get(name)
         if handler is None or self._tool_tier() != "full":
             return json.dumps({"error": f"unknown tool: {name}"})
+        if self._tool_calls_this_turn >= 2:
+            return json.dumps({"error": "memory tool budget exhausted (max 2 per turn)"})
+        self._tool_calls_this_turn += 1
         try:
             return json.dumps(handler(arguments or {}), separators=(",", ":"))
         except Exception as exc:

@@ -80,7 +80,7 @@ def test_tools_exposed_at_full_tier(provider_mod, provider):
     assert [s["name"] for s in schemas] == [
         "sage_search_memory", "sage_get_messages", "sage_list_topics", "sage_read_topic",
     ]
-    assert "at most 4 memory tool calls" in provider.system_prompt_block()
+    assert "at most 2 memory tool calls" in provider.system_prompt_block()
 
 
 def test_search_tool_happy_path(provider_mod, provider, monkeypatch):
@@ -124,6 +124,15 @@ def test_unknown_tool(provider_mod, provider):
     provider._cfg["SAGE_TOOL_TIER"] = "full"
     out = json.loads(provider.handle_tool_call("sage_delete_everything", {}))
     assert "unknown tool" in out["error"]
+
+
+def test_tool_call_hard_cap(provider_mod, provider, monkeypatch):
+    provider._cfg["SAGE_TOOL_TIER"] = "full"
+    _routes(provider_mod, monkeypatch, {"/api/v1/topics": {"topics": []}})
+    provider.handle_tool_call("sage_list_topics", {})
+    provider.handle_tool_call("sage_list_topics", {})
+    out = json.loads(provider.handle_tool_call("sage_list_topics", {}))
+    assert out["error"] == "memory tool budget exhausted (max 2 per turn)"
 
 
 # ── Phase 3 worker: pure helper ─────────────────────────────────────────────
