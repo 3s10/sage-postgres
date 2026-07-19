@@ -4,16 +4,20 @@ Everything built through Phase 4 is code-complete, tested (93 passing), and push
 This runbook is the ordered checklist for turning the remaining pieces ON.
 Each step says where it runs, what it does, how to verify, and how to roll back.
 
-**State as of 2026-07-19 (commit `e766535`+):**
+**State as of 2026-07-19 end of day (commit `60d9d4c` deployed):**
 
 | Piece | Code | Deployed | Active |
 |---|---|---|---|
 | Phase 1 (hybrid search, budgeted prefetch, floor 0.30) | ✅ | ✅ both agents + server | ✅ |
-| Phase 2a (episodic dual-write) | ✅ | ❌ needs client reinstall | ❌ |
-| Phase 2b (worker) | ✅ | ❌ gated on spike | ❌ |
-| Phase 2c (retire blobs) | ✅ (flags) | — | ❌ off |
-| Phase 3 (tracks + profile doc) | ✅ | ❌ needs server deploy | ❌ (worker-driven) |
-| Phase 4 (tools) | ✅ | — | ❌ `SAGE_TOOL_TIER=off` |
+| Phase 2a (episodic dual-write) | ✅ | ✅ both agents (Linux gateway restarted; Windows picks up next session) | ✅ dual-write on |
+| Phase 2b (worker) | ✅ | code on host | ❌ **gated on Step 3 spike** |
+| Phase 2c (retire blobs) | ✅ (flags) | ✅ | ❌ off (Step 5) |
+| Phase 3 (tracks + profile doc) | ✅ | ✅ server endpoints + migrations 10/11 live | ❌ worker-driven (follows Step 4) |
+| Phase 4 (tools) | ✅ | ✅ in both agents' provider | ❌ `SAGE_TOOL_TIER=off` (Step 7) |
+
+**→ Resume at Step 3 (extraction spike).** Steps 1–2 were completed 2026-07-19.
+Let dual-write accumulate a day or two of real episodic turns first — the spike
+scores better on live messages than on reconstructed legacy blobs.
 
 ---
 
