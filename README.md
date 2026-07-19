@@ -55,6 +55,9 @@ Agent VMs → nginx (TLS 1.3, :8743) → FastAPI (:8744, loopback) → PostgreSQ
 | **[docs/DATA_GOVERNANCE.md](docs/DATA_GOVERNANCE.md)** | PII control, profile tiers, local vs cloud agents |
 | **[docs/TECHNICAL_SPECIFICATION.md](docs/TECHNICAL_SPECIFICATION.md)** | API, schema, security |
 | **[docs/MIGRATION.md](docs/MIGRATION.md)** | v1 SQLite → v2 PostgreSQL |
+| **[docs/napmem/PRD.md](docs/napmem/PRD.md)** | NapMem memory pyramid restructure — PRD and phase specs |
+| **[docs/napmem/RUNBOOK.md](docs/napmem/RUNBOOK.md)** | NapMem production rollout checklist |
+| **[docs/napmem/ADVERSARIAL_REVIEW.md](docs/napmem/ADVERSARIAL_REVIEW.md)** | Latest NapMem code/doc audit |
 
 ---
 

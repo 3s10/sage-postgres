@@ -4,7 +4,7 @@ Everything built through Phase 4 is code-complete, tested (93 passing), and push
 This runbook is the ordered checklist for turning the remaining pieces ON.
 Each step says where it runs, what it does, how to verify, and how to roll back.
 
-**State as of 2026-07-19 end of day (commit `60d9d4c` deployed):**
+**State as of 2026-07-19 (commit `bc3c2d5`; adversarial review in `ADVERSARIAL_REVIEW.md`):**
 
 | Piece | Code | Deployed | Active |
 |---|---|---|---|
@@ -18,6 +18,10 @@ Each step says where it runs, what it does, how to verify, and how to roll back.
 **→ Resume at Step 3 (extraction spike).** Steps 1–2 were completed 2026-07-19.
 Let dual-write accumulate a day or two of real episodic turns first — the spike
 scores better on live messages than on reconstructed legacy blobs.
+
+> **Blockers before Step 4 (worker):** fix C1–C3 in `FIX_PLAN.md` (schema in CI deploy,
+> worker profile enumeration, conversation ensure / `hermes_session_id`). Episodic
+> dual-write is live but session scoping is wrong until C3 lands.
 
 ---
 

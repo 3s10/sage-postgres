@@ -72,7 +72,9 @@ Deliberate omissions (YAGNI until Phase 5 data argues otherwise):
 ### `system_prompt_block` addition (tier=full only)
 Append: *"Memory tools are available… Use at most **2** memory tool calls per answer."*
 
-**Hard cap:** enforce max **2 memory tool calls per agent turn** in client `execute_tool` dispatch (count per turn, reset each turn). Do not rely on prompt alone.
+**Hard cap:** enforce max **2 memory tool calls per agent turn** in client `handle_tool_call` dispatch (count per turn, reset each turn). Do not rely on prompt alone.
+
+> **Implementation status @ `bc3c2d5`:** tools ship dark and dispatch works, but the hard cap is **not yet implemented** — `system_prompt_block` currently says 4 calls and `handle_tool_call` has no counter. Fix: `FIX_PLAN.md` F-I3 before setting `SAGE_TOOL_TIER=full`.
 
 ---
 

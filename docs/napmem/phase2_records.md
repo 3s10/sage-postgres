@@ -13,10 +13,10 @@
 **Flags:** `SAGE_LEGACY_TURN_FACTS=on|off` (client, default `on` until 2c). `SAGE_EXCLUDE_LEGACY=on|off` (server, Phase 2c).
 
 **Spec bug fixes (required in 2b):**
-- **Conversation upsert:** `POST /api/v1/conversations/ensure` sets `hermes_session_id` column (not metadata only).
-- **Extraction type mapping:** LLM `fact` → stored `concept`; `event`/`preference`/`instruction` as-is.
-- **`text_hash`:** recompute on every insert; update/merge always insert new row + supersede (never UPDATE text in place).
-- **Checkpoint:** `(last_message_created_at, last_message_id)` tuple, not timestamp alone.
+- **Conversation upsert:** `POST /api/v1/conversations/ensure` sets `hermes_session_id` column (not metadata only). **Status @ `bc3c2d5`: not implemented** — client uses blind `POST /conversations`; see `ADVERSARIAL_REVIEW.md` C3 / `FIX_PLAN.md` F-C3.
+- **Extraction type mapping:** LLM `fact` → stored `concept`; `event`/`preference`/`instruction` as-is. **Status:** worker stores LLM type `fact` directly (valid after `10_records.sql` widened CHECK); mapping to `concept` deferred unless legacy search filters require it.
+- **`text_hash`:** recompute on every insert; update/merge always insert new row + supersede (never UPDATE text in place). **Status:** implemented in worker.
+- **Checkpoint:** `(last_message_created_at, last_message_id)` tuple, not timestamp alone. **Status:** timestamp-only — see `FIX_PLAN.md` F-I1.
 
 **Files touched:** `client/hermes/memory_provider/__init__.py`, `src/sage_types.py`, `src/sage_mcp_server.py`, new `schema/10_records.sql`, new `src/sage_consolidate.py`, new `src/sage_llm.py`, tests.
 

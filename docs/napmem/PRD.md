@@ -1,9 +1,10 @@
 # PRD: SAGE Memory Pyramid Restructure ("NapMem-lite")
 
-**Status:** Draft for review
+**Status:** Active implementation — Phases 0–4 code-complete; worker gated on extraction spike (see `RUNBOOK.md`)
 **Author:** Claude (with Tristen), 2026-07-19
 **Source research:** arXiv 2607.05794 — *From Passive Retrieval to Active Memory Navigation* (NapMem, Alibaba/Qwen, July 2026)
-**Repo:** `3s10/sage-postgres` @ `9f78ed1`
+**Repo:** `3s10/sage-postgres` @ `bc3c2d5`
+**Last review:** 2026-07-19 — `ADVERSARIAL_REVIEW.md`, `FIX_PLAN.md`, `SECURITY_REVIEW.md`
 
 ---
 
@@ -67,11 +68,11 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 
 | Metric | Baseline (Phase 0) | Target |
 |---|---|---|
-| Retrieval hit@5 on golden query set | TBD in Phase 0 | +15% relative |
-| precision@5 on golden query set | TBD | +10% relative |
-| empty-correct rate (negative queries) | TBD | ≥90% |
-| Fact-store growth per 1,000 turns | TBD | −30% or better |
-| `prefetch` p95 latency | TBD | No regression (±10%) |
+| Retrieval hit@5 on golden query set | **0.53** (n=34, see `baseline.md`) | +15% relative (≥0.61) |
+| precision@5 on golden query set | **0.22** | +10% relative (≥0.24) |
+| empty-correct rate (negative queries) | **0.00** | ≥90% |
+| Fact-store growth per 1,000 turns | captured in `baseline.md` § Storage | −30% or better |
+| `prefetch` p95 latency | **73.4 ms** (client sim) | No regression (±10%) |
 | Facts with provenance links | 0% | 100% of newly extracted facts |
 | New `agent_memory` facts/week after 2c | TBD | 0 |
 | Worker extraction quality (human ≥4) | n/a | ≥85% of first 100 |
@@ -103,8 +104,13 @@ The paper's own ablation: an **untrained** small model given memory tools scored
 |---|---|
 | `PRD.md` | This document — why, what, success criteria |
 | `PLAN.md` | Phase ordering (0, 1, 2a–c, 3–5), rollout/rollback |
+| `RUNBOOK.md` | Production deployment checklist (Steps 1–7) |
+| `ADVERSARIAL_REVIEW.md` | Code/doc audit @ `bc3c2d5` — **REQUEST CHANGES** |
+| `FIX_PLAN.md` | Per-issue verify → fix → done → test |
+| `SECURITY_REVIEW.md` | Threat model — 0 Critical, 2 High |
 | `phase0_baseline.md` | Baseline capture — **start here** |
 | `baseline.md` | Frozen before-numbers (filled by Phase 0) |
+| `results.md` | Post-phase measurement log (Phase 5) |
 | `phase1_retrieval.md` | Truncation, hybrid search, context prefetch, threshold |
 | `phase2_records.md` | Dual-write, worker, provenance, retire blobs |
 | `phase3_consolidation.md` | Profile doc, then topic tracks |

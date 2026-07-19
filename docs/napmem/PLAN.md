@@ -87,5 +87,6 @@ Phase 0 ──> Phase 1 ──────────────────�
 - Phase 0 baseline captured in `docs/napmem/baseline.md`.
 - All phase acceptance criteria pass.
 - Phase 5 report: hit@5 improved, storage growth reduced, prefetch p95 within ±10% of baseline.
-- CI green including `tests/test_phase0_harness.py`.
+- CI green including NapMem tests (see `FIX_PLAN.md` F-I7) and `tests/test_phase0_harness.py`.
 - README/ops docs list new env vars and worker deployment.
+- Adversarial review blockers (C1–C3) closed before fleet worker rollout — see `ADVERSARIAL_REVIEW.md`.

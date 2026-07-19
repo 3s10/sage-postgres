@@ -46,8 +46,24 @@ Append-only; one section per phase gate.
 
 **Verdict: keep.** Phase 1 alone already clears the project-level hit@5 and precision targets with zero latency cost. Every remaining failure has a named Phase 2 mechanism.
 
+---
+
+## Adversarial review — 2026-07-19 (commit `bc3c2d5`)
+
+Full write-up: `ADVERSARIAL_REVIEW.md`, remediation: `FIX_PLAN.md`, security: `SECURITY_REVIEW.md`.
+
+**Verdict: REQUEST CHANGES** before fleet worker rollout (Step 4 in `RUNBOOK.md`).
+
+| Priority | IDs | Summary |
+|---|---|---|
+| P0 | C1–C3 | NapMem schema not in `deploy_schema.sh`; worker cannot list profiles as `sage_app`; conversation ensure / `hermes_session_id` missing on live path |
+| P1 | I1–I6 | Checkpoint tie-break, reconcile skip edge case, tool 2-call cap, profile counter, session reset, retrieve lifecycle fields |
+| Security | S-H1, S-H2 | Auth rate-limit IP behind nginx; worker least-privilege profile enumeration |
+
+Phase 1 results above **remain valid** — review targets Phases 2–4 rollout readiness and CI reproducibility, not Phase 1 retrieval gains.
+
 **Client rollout (complete 2026-07-19):**
 - Windows Hermes (Tristen-Mini): installed via `install_memory_provider.ps1`; `memory.provider: sage-postgres` confirmed; live E2E prefetch verified against the deployed server.
 - Linux Hermes (tristen-MS-7A74): installed via `install_connector.sh` at `1c9dcd0` (A2A); `sage-postgres` was missing from `plugins.memory` in config.yaml — added, `hermes-gateway.service` restarted, provider now `active` in the default profile.
 - Open item (owner: Tristen): the Linux host's `infrastructure-admin` profile has no memory provider configured — decide whether it should also use SAGE.
-- Open item (owner: Tristen): host stash `stash@{0}` holds a WIP `/api/v1/stats` endpoint (queries nonexistent `fact_embeddings` table); finish as a commit or drop.
+- `/api/v1/stats` landed @ `2b8fe35` (fixed embeddings table name; DB size labeled database-wide).

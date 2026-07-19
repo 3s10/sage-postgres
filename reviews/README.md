@@ -4,6 +4,8 @@ Adversarial and council review documents for `3s10/sage-postgres`.
 
 | Document | Verdict | Notes |
 |:---|:---|:---|
+| `../docs/napmem/ADVERSARIAL_REVIEW.md` | **REQUEST CHANGES** | NapMem @ `bc3c2d5`; 3 critical blockers — see `FIX_PLAN.md` |
+| `../docs/napmem/SECURITY_REVIEW.md` | **2 High** | Auth rate-limit IP + worker role; 0 Critical |
 | `adversarial_review_v3.3_full_audit.md` | **REJECT** | Latest @ `c6bcf38`; jCodeMunch + dual adversarial pass |
 | `adversarial_review_v3.2_skills_full_audit.md` | **REJECT** | Skills-guided full audit |
 | `adversarial_review_v3.1_post_fix_audit.md` | **REJECT** | Post Phase 0–5 fixes |
