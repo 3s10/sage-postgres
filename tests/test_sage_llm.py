@@ -9,7 +9,9 @@ from sage_llm import LlmError, chat_json
 
 @pytest.fixture(autouse=True)
 def llm_env(monkeypatch):
-    monkeypatch.setenv("SAGE_LLM_URL", "http://test/v1/chat/completions")
+    # Literal loopback IP: passes the R-S5 local-endpoint guard without DNS
+    # (a bare hostname like "test" would trigger a slow, failing getaddrinfo).
+    monkeypatch.setenv("SAGE_LLM_URL", "http://127.0.0.1:9/v1/chat/completions")
     monkeypatch.setenv("SAGE_LLM_MODEL", "test-model")
 
 
@@ -61,3 +63,20 @@ def test_transport_failure_wrapped(monkeypatch):
     monkeypatch.setattr(sage_llm, "_post", boom)
     with pytest.raises(LlmError):
         chat_json("s", "u")
+
+
+def test_public_llm_url_blocked(monkeypatch):
+    monkeypatch.setenv("SAGE_LLM_URL", "https://api.openai.com/v1/chat/completions")
+    with pytest.raises(LlmError, match="not local/private"):
+        chat_json("s", "u")
+
+
+def test_public_llm_url_allowed_with_flag(monkeypatch):
+    monkeypatch.setenv("SAGE_LLM_URL", "https://api.openai.com/v1/chat/completions")
+    monkeypatch.setenv("SAGE_LLM_ALLOW_REMOTE", "1")
+
+    def fake_post(payload, url, timeout):
+        return '{"ok": true}'
+
+    monkeypatch.setattr(sage_llm, "_post", fake_post)
+    assert chat_json("s", "u") == {"ok": True}
