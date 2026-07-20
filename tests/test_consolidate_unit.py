@@ -145,6 +145,12 @@ async def test_reconcile_returns_deferred_when_llm_fails(monkeypatch):
     assert action == "deferred"
 
 
+def test_batch_deferred_is_rollback_signal():
+    from sage_consolidate import _BatchDeferred
+
+    assert issubclass(_BatchDeferred, Exception)
+
+
 @pytest.mark.asyncio
 async def test_reconcile_malformed_update_skips_not_stores(monkeypatch):
     from unittest.mock import MagicMock
@@ -203,3 +209,4 @@ async def test_reconcile_unknown_action_skips_not_stores(monkeypatch):
     )
     assert action == "skipped"
     assert store_calls == []
+
