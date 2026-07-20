@@ -98,6 +98,7 @@ EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 API_KEY_PREFIX_LEN = 16
 MAX_METADATA_SIZE = 65536  # bytes
 MAX_BATCH_SIZE = 100
+BATCH_STORE_CHUNK = 20  # max facts per transaction (R3-P4: shorter row locks)
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
 # Text-like only until async malware scanning exists (adversarial review H3).
 ALLOWED_ATTACHMENT_TYPES = frozenset({
@@ -1073,51 +1074,53 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
     await check_rate_limit(profile_id)
 
     results = []
-    for fact_req in req.facts:
-        text = guard_sensitive_text(fact_req.text, field="text")
-        metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
-        text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
-        fact_id = uuid.uuid4()
-        store_embedding = _resolve_store_embedding(text, fact_req.embedding)
-
+    for chunk_start in range(0, len(req.facts), BATCH_STORE_CHUNK):
+        chunk = req.facts[chunk_start:chunk_start + BATCH_STORE_CHUNK]
         async with db_transaction(profile_id) as conn:
-            await conn.execute(
-                """
-                INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                ON CONFLICT (profile_id, text_hash) DO UPDATE SET
-                    text = EXCLUDED.text,
-                    source = EXCLUDED.source,
-                    confidence = EXCLUDED.confidence,
-                    metadata = EXCLUDED.metadata,
-                    updated_at = NOW()
-                WHERE facts.text IS DISTINCT FROM EXCLUDED.text
-                   OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
-                   OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
-                """,
-                fact_id, profile_id, fact_req.fact_type.value, text, text_hash,
-                fact_req.source, fact_req.confidence, json.dumps(metadata),
-            )
+            for fact_req in chunk:
+                text = guard_sensitive_text(fact_req.text, field="text")
+                metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
+                text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
+                fact_id = uuid.uuid4()
+                store_embedding = _resolve_store_embedding(text, fact_req.embedding)
 
-            row = await conn.fetchrow(
-                "SELECT id FROM facts WHERE profile_id = $1 AND text_hash = $2",
-                profile_id, text_hash,
-            )
-            actual_fact_id = row["id"]
+                await conn.execute(
+                    """
+                    INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    ON CONFLICT (profile_id, text_hash) DO UPDATE SET
+                        text = EXCLUDED.text,
+                        source = EXCLUDED.source,
+                        confidence = EXCLUDED.confidence,
+                        metadata = EXCLUDED.metadata,
+                        updated_at = NOW()
+                    WHERE facts.text IS DISTINCT FROM EXCLUDED.text
+                       OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
+                       OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
+                    """,
+                    fact_id, profile_id, fact_req.fact_type.value, text, text_hash,
+                    fact_req.source, fact_req.confidence, json.dumps(metadata),
+                )
 
-            await conn.execute(
-                """
-                INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (fact_id, profile_id) DO UPDATE SET
-                    embedding = EXCLUDED.embedding,
-                    model_version = EXCLUDED.model_version,
-                    updated_at = NOW()
-                """,
-                actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
-            )
+                row = await conn.fetchrow(
+                    "SELECT id FROM facts WHERE profile_id = $1 AND text_hash = $2",
+                    profile_id, text_hash,
+                )
+                actual_fact_id = row["id"]
 
-        results.append({"fact_id": str(actual_fact_id), "status": "stored"})
+                await conn.execute(
+                    """
+                    INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (fact_id, profile_id) DO UPDATE SET
+                        embedding = EXCLUDED.embedding,
+                        model_version = EXCLUDED.model_version,
+                        updated_at = NOW()
+                    """,
+                    actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
+                )
+
+                results.append({"fact_id": str(actual_fact_id), "status": "stored"})
 
     return {"stored": len(results), "facts": results}
 
