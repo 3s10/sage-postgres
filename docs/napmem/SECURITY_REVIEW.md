@@ -215,6 +215,22 @@ Post-remediation audit found **fresh-install grant gaps** and **medium robustnes
 
 ---
 
+<<<<<<< HEAD
+## Round 3 — R3-P3: In-memory rate limits (per-process ceiling)
+
+**Date:** 2026-07-20 @ `fd14363`  
+**Severity:** Low at `SAGE_WORKERS=1` · Medium if horizontally scaled without shared backend
+
+Rate limits are per-process (`_rate_limit_windows`). `SAGE_WORKERS>1` exits at import (`tests/test_module_reload.py`).
+
+**Mitigations:** single worker per host; nginx TLS termination.
+
+**Upgrade path:** `SAGE_RATE_LIMIT_BACKEND=redis` (future PR) for multi-replica.
+
+**Definition of fixed (future):** shared backend + test proving two processes share one counter.
+
+**Verify:** `grep SAGE_WORKERS src/sage_mcp_server.py` and `pytest tests/test_module_reload.py -q`
+=======
 ## Round 3 — R3-S3: `api_key_hash` crosses app boundary (accepted risk)
 
 **Date:** 2026-07-20 @ `fd14363`  
@@ -253,3 +269,4 @@ psql "$SAGE_DSN" -c "SELECT api_key_hash FROM profiles LIMIT 0"  # must fail for
 ```
 
 **This PR:** documentation only — no code change until upgrade path is chosen.
+>>>>>>> origin/main
