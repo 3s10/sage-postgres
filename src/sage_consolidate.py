@@ -320,29 +320,36 @@ async def reconcile_record(conn, llm, embedder, profile_id: str, record: dict) -
     target = next((c for c in candidates if c["id"] == str(verdict.get("target_id", ""))), None) \
         if isinstance(verdict, dict) else None
 
-    # The LLM proposes; the code disposes. Anything malformed becomes `store`.
+    # The LLM proposes; the code disposes. Malformed verdicts skip — never store
+    # duplicates when update/merge targets are missing or invalid (R3-R1).
     if action == "skip":
         if target:
             return "skipped"
         logger.warning("skip without resolvable target_id; not storing duplicate")
         return "skipped"
-    if action == "update" and target:
-        new_id = await _store_record(conn, profile_id, record["text"], record["type"],
-                                     record["source_message_ids"], embedding)
-        if new_id != target["id"]:
-            await _supersede(conn, profile_id, target["id"], new_id)
-        return "updated"
-    if action == "merge" and target:
+    if action == "update":
+        if target:
+            new_id = await _store_record(conn, profile_id, record["text"], record["type"],
+                                         record["source_message_ids"], embedding)
+            if new_id != target["id"]:
+                await _supersede(conn, profile_id, target["id"], new_id)
+            return "updated"
+        logger.warning("update without resolvable target_id; skipping duplicate")
+        return "skipped"
+    if action == "merge":
         merged_text = (verdict.get("merged_text") or "").strip()
-        if merged_text and len(merged_text) <= MAX_RECORD_CHARS:
+        if target and merged_text and len(merged_text) <= MAX_RECORD_CHARS:
             merged_src = sorted(set(record["source_message_ids"]) | set(target["source_message_ids"]))
             new_id = await _store_record(conn, profile_id, merged_text, record["type"],
                                          merged_src, embedder.generate(merged_text))
             if new_id != target["id"]:
                 await _supersede(conn, profile_id, target["id"], new_id)
             return "merged"
+        logger.warning("merge without valid target_id/merged_text; skipping duplicate")
+        return "skipped"
     if action not in (None, "store"):
-        logger.warning("malformed reconcile verdict %r; storing", action)
+        logger.warning("malformed reconcile verdict %r; skipping duplicate", action)
+        return "skipped"
     await _store_record(conn, profile_id, record["text"], record["type"],
                         record["source_message_ids"], embedding)
     return "stored"
