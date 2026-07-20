@@ -744,8 +744,8 @@ async def get_stats(request: Request):
 
     Originated as a WIP hotfix on the SAGE host (stash@{0}); landed properly
     with two fixes: the embeddings table is fact_embeddings_384 (the stash
-    queried a nonexistent fact_embeddings), and the database size is labeled
-    as database-wide — pg_database_size cannot be scoped per profile.
+    queried a nonexistent fact_embeddings), and storage is scoped to this
+    profile's fact+message text bytes (not whole-database size).
     """
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
@@ -768,8 +768,18 @@ async def get_stats(request: Request):
         messages_count = await conn.fetchval(
             "SELECT COUNT(*) FROM messages WHERE profile_id = $1", profile_id
         )
-        db_size = await conn.fetchval(
-            "SELECT pg_size_pretty(pg_database_size(current_database()))"
+        profile_bytes = await conn.fetchval(
+            """
+            SELECT COALESCE(SUM(octet_length(text)), 0)::bigint
+            FROM facts WHERE profile_id = $1
+            """,
+            profile_id,
+        ) + await conn.fetchval(
+            """
+            SELECT COALESCE(SUM(octet_length(content)), 0)::bigint
+            FROM messages WHERE profile_id = $1
+            """,
+            profile_id,
         )
 
     by_type = {row["fact_type"]: row["count"] for row in fact_types}
@@ -779,7 +789,7 @@ async def get_stats(request: Request):
         "embeddings": embeddings_count,
         "conversations": conversations_count,
         "messages": messages_count,
-        "database_size_total": db_size,  # whole database, NOT per-profile
+        "profile_storage_bytes": profile_bytes,
         "server_version": "2.0.0",
     }
 
