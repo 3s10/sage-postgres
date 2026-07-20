@@ -144,6 +144,16 @@ def test_reasoning_size_limit_enforced(client, auth_headers):
 
 
 @pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
+def test_zero_embedding_rejected_on_context(client, auth_headers):
+    response = client.post("/api/v1/memory/context", headers=auth_headers, json={
+        "embedding": [0.0] * 384,
+        "top_k": 5,
+    })
+    assert response.status_code == 400
+    assert "non-zero" in response.json()["detail"]
+
+
+@pytest.mark.skipif(os.environ.get("SAGE_TEST_DSN") is None, reason="requires live DB")
 def test_db_error_does_not_leak_sql(client, auth_headers):
     from unittest.mock import AsyncMock, MagicMock, patch
     import sage_mcp_server

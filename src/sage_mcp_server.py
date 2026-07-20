@@ -350,6 +350,15 @@ def _similarity_score(distance: float) -> float:
     return max(0.0, 1.0 - distance)
 
 
+def _validate_search_embedding(embedding: list[float]) -> None:
+    """Shared guard for search endpoints (prefetch uses /memory/context)."""
+    if not any(embedding) or not all(math.isfinite(v) for v in embedding):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="embedding must be finite and non-zero (cosine distance undefined)",
+        )
+
+
 async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
     """Raise hnsw.ef_search for this transaction so recall holds when top_k
     approaches or exceeds the pgvector default (40). Transaction-local so it
@@ -442,14 +451,17 @@ async def _keyword_rows(
     websearch_to_tsquery never raises on user input (unlike to_tsquery)."""
     params: list = [query_text]
     query = (
+        "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS tsq)\n"
         "SELECT f.id, f.text, f.fact_type, f.source\n"
-        "FROM facts f\n"
-        "WHERE f.text_tsv @@ websearch_to_tsquery('english', $1)\n"
+        "FROM facts f, q\n"
+        "WHERE f.text_tsv @@ q.tsq\n"
     )
     query += "AND " + _fact_conditions(fact_type, params) + "\n"
     params.append(limit)
-    query += "ORDER BY ts_rank(f.text_tsv, websearch_to_tsquery('english', $1)) DESC\n"
-    query += "LIMIT $" + str(len(params)) + "\n"
+    query += (
+        "ORDER BY ts_rank(f.text_tsv, q.tsq) DESC\n"
+        "LIMIT $" + str(len(params)) + "\n"
+    )
     rows = await conn.fetch(query, *params)
     return [
         {
@@ -744,8 +756,8 @@ async def get_stats(request: Request):
 
     Originated as a WIP hotfix on the SAGE host (stash@{0}); landed properly
     with two fixes: the embeddings table is fact_embeddings_384 (the stash
-    queried a nonexistent fact_embeddings), and the database size is labeled
-    as database-wide — pg_database_size cannot be scoped per profile.
+    queried a nonexistent fact_embeddings), and storage is scoped to this
+    profile's fact+message text bytes (not whole-database size).
     """
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
@@ -768,8 +780,18 @@ async def get_stats(request: Request):
         messages_count = await conn.fetchval(
             "SELECT COUNT(*) FROM messages WHERE profile_id = $1", profile_id
         )
-        db_size = await conn.fetchval(
-            "SELECT pg_size_pretty(pg_database_size(current_database()))"
+        profile_bytes = await conn.fetchval(
+            """
+            SELECT COALESCE(SUM(octet_length(text)), 0)::bigint
+            FROM facts WHERE profile_id = $1
+            """,
+            profile_id,
+        ) + await conn.fetchval(
+            """
+            SELECT COALESCE(SUM(octet_length(content)), 0)::bigint
+            FROM messages WHERE profile_id = $1
+            """,
+            profile_id,
         )
 
     by_type = {row["fact_type"]: row["count"] for row in fact_types}
@@ -779,7 +801,7 @@ async def get_stats(request: Request):
         "embeddings": embeddings_count,
         "conversations": conversations_count,
         "messages": messages_count,
-        "database_size_total": db_size,  # whole database, NOT per-profile
+        "profile_storage_bytes": profile_bytes,
         "server_version": "2.0.0",
     }
 
@@ -864,11 +886,7 @@ async def memory_search(request: Request, req: SearchRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="embedding required (384-dim vector)",
         )
-    if not any(req.embedding) or not all(math.isfinite(v) for v in req.embedding):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="embedding must be finite and non-zero (cosine distance undefined)",
-        )
+    _validate_search_embedding(req.embedding)
     hybrid = _hybrid_enabled() and bool(req.query)
     pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
     async with db_transaction(profile_id) as conn:
@@ -1078,6 +1096,7 @@ async def memory_context(request: Request, req: SearchRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="embedding required (384-dim vector)",
         )
+    _validate_search_embedding(req.embedding)
 
     conversation_uuid = (
         parse_uuid(req.conversation_id, field="conversation_id")

@@ -121,6 +121,21 @@ async def verify_schema() -> bool:
             assert ok, f"Function {fn} missing"
             print(f"  [OK] Function: {fn}")
 
+        # 14_napmem_grants.sql — sage_app must reach NapMem tables (not just DDL owner)
+        role = await conn.fetchval("SELECT current_user")
+        if role == "sage_app":
+            await conn.fetchval("SELECT 1 FROM consolidation_state LIMIT 1")
+            await conn.fetchval("SELECT 1 FROM topic_tracks LIMIT 1")
+            print("  [OK] sage_app SELECT on consolidation_state, topic_tracks")
+            ok = await conn.fetchval(
+                """
+                SELECT has_column_privilege('sage_app', 'profiles', 'profile_doc', 'SELECT')
+                   AND has_column_privilege('sage_app', 'profiles', 'profile_doc', 'UPDATE')
+                """
+            )
+            assert ok, "sage_app missing profile_doc column grants (14_napmem_grants.sql)"
+            print("  [OK] sage_app profile_doc column grants")
+
         print("[Gate 01] PASSED")
         return True
     except AssertionError as exc:
