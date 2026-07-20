@@ -580,33 +580,32 @@ async def _maybe_update_upper_layers(conn, llm, profile_id: str) -> None:
 
 
 async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict:
-    """One cycle for one profile. One transaction per turn batch: extract ->
-    reconcile -> advance checkpoint -> bump Phase 3 counters -> commit."""
+    """One cycle for one profile. LLM extraction runs outside the profile lock;
+    reconcile + checkpoint advance hold the lock only per batch (R3-P2)."""
     stats = CycleStats()
+    lock_key = _profile_lock_key(profile_id)
 
-    got_lock = await conn.fetchval("SELECT pg_try_advisory_lock($1)", _profile_lock_key(profile_id))
-    if not got_lock:
-        return {"skipped": "locked"}
-    try:
+    async with conn.transaction():
         await set_tenant(conn, profile_id)
-        # set_tenant uses a transaction-local GUC; outside a transaction it
-        # evaporates, so every statement below runs inside explicit
-        # transactions with the tenant re-set.
-        async with conn.transaction():
-            await set_tenant(conn, profile_id)
-            since_ts, since_id = await _load_checkpoint(conn, profile_id)
-            turns = await _fetch_new_turns(conn, profile_id, since_ts, since_id)
-            recent = await _recent_records(conn, profile_id)
+        since_ts, since_id = await _load_checkpoint(conn, profile_id)
+        turns = await _fetch_new_turns(conn, profile_id, since_ts, since_id)
+        recent = await _recent_records(conn, profile_id)
 
-        for i in range(0, min(len(turns), TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE), TURN_BATCH_SIZE):
-            batch = turns[i:i + TURN_BATCH_SIZE]
-            try:
-                records = extract_records(llm, batch, recent)
-            except LlmError as exc:
-                logger.warning("extraction failed, batch deferred: %s", exc)
-                stats.errors += 1
-                break  # do not advance the checkpoint past this batch
-            batch_deferred = False
+    for i in range(0, min(len(turns), TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE), TURN_BATCH_SIZE):
+        batch = turns[i:i + TURN_BATCH_SIZE]
+        try:
+            records = extract_records(llm, batch, recent)
+        except LlmError as exc:
+            logger.warning("extraction failed, batch deferred: %s", exc)
+            stats.errors += 1
+            break
+
+        got_lock = await conn.fetchval("SELECT pg_try_advisory_lock($1)", lock_key)
+        if not got_lock:
+            logger.info("profile %s locked; stopping cycle after %d turns", profile_id, stats.turns)
+            break
+        batch_deferred = False
+        try:
             try:
                 async with conn.transaction():
                     await set_tenant(conn, profile_id)
@@ -638,15 +637,23 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
                     )
             except _BatchDeferred:
                 batch_deferred = True
-            if batch_deferred:
-                break
-            stats.turns += len(batch)
-            stats.extracted += len(records)
-            recent = (recent + [r["text"] for r in records])[-RECENT_RECORDS_FOR_CONTEXT:]
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock($1)", lock_key)
 
-        await _maybe_update_upper_layers(conn, llm, profile_id)
-    finally:
-        await conn.execute("SELECT pg_advisory_unlock($1)", _profile_lock_key(profile_id))
+        if batch_deferred:
+            break
+
+        stats.turns += len(batch)
+        stats.extracted += len(records)
+        recent = (recent + [r["text"] for r in records])[-RECENT_RECORDS_FOR_CONTEXT:]
+
+    got_lock = await conn.fetchval("SELECT pg_try_advisory_lock($1)", lock_key)
+    if got_lock:
+        try:
+            await set_tenant(conn, profile_id)
+            await _maybe_update_upper_layers(conn, llm, profile_id)
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock($1)", lock_key)
 
     return {"turns": stats.turns, "extracted": stats.extracted, **stats.actions, "errors": stats.errors}
 
