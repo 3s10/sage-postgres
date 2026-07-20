@@ -212,3 +212,20 @@ Post-remediation audit found **fresh-install grant gaps** and **medium robustnes
 | S-H1, S-H2 | Auth IP + worker list | Round 1 | **Fixed** |
 
 **Round 2 sign-off:** merge PRs #23–#26 minimum before multi-tenant hosting; #27–#31 before worker quality gate.
+
+---
+
+## Round 3 — R3-P3: In-memory rate limits (per-process ceiling)
+
+**Date:** 2026-07-20 @ `fd14363`  
+**Severity:** Low at `SAGE_WORKERS=1` · Medium if horizontally scaled without shared backend
+
+Rate limits are per-process (`_rate_limit_windows`). `SAGE_WORKERS>1` exits at import (`tests/test_module_reload.py`).
+
+**Mitigations:** single worker per host; nginx TLS termination.
+
+**Upgrade path:** `SAGE_RATE_LIMIT_BACKEND=redis` (future PR) for multi-replica.
+
+**Definition of fixed (future):** shared backend + test proving two processes share one counter.
+
+**Verify:** `grep SAGE_WORKERS src/sage_mcp_server.py` and `pytest tests/test_module_reload.py -q`
