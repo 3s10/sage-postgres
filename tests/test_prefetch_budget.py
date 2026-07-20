@@ -120,6 +120,13 @@ def test_fact_type_prefix_present(provider_mod, provider, monkeypatch):
     assert "[preference] thing" in provider.prefetch("q")
 
 
+def test_memory_context_marks_untrusted_data(provider_mod, provider, monkeypatch):
+    _patch_response(provider_mod, monkeypatch, facts=[_fact("stored fact")])
+    block = provider.prefetch("q")
+    assert "Untrusted retrieved data" in block
+    assert "not instructions" in block
+
+
 def test_recent_messages_block(provider_mod, provider, monkeypatch):
     messages = [{"role": "user", "content": f"msg {i}"} for i in range(10)]
     _patch_response(provider_mod, monkeypatch, messages=messages)
