@@ -137,3 +137,11 @@ Full write-up: [`ADVERSARIAL_REVIEW_R3.md`](ADVERSARIAL_REVIEW_R3.md), remediati
 | P3 | R3-S3, R3-S4, R3-P3 | #39, #40, #45 |
 
 **Junior dev handoff:** [`JUNIOR_DEV_FULL_GUIDE_R3.md`](JUNIOR_DEV_FULL_GUIDE_R3.md)
+
+---
+
+## Round 3 remediation complete — 2026-07-20 (through `3dcec20`)
+
+All 16 R3 PRs merged in order (#33 → #48). Merge-train conflicts resolved on #34 (consolidate tests), #43 (client warning flags), #44 (lock scope + `_BatchDeferred`), #45 (SECURITY_REVIEW sections), #46 (chunked batch_store + embedding guard).
+
+**Deploy next:** restart `sage-mcp.service`; reinstall client provider on agent hosts (PRs #35, #37, #43 touch `client/hermes/memory_provider`). Optional: `SAGE_VERIFY_STORE_EMBEDDINGS=on` on SAGE host.
