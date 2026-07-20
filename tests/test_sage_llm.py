@@ -80,3 +80,17 @@ def test_public_llm_url_allowed_with_flag(monkeypatch):
 
     monkeypatch.setattr(sage_llm, "_post", fake_post)
     assert chat_json("s", "u") == {"ok": True}
+
+
+def test_remote_allow_logs_warning_once(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    sage_llm._remote_allow_warned = False
+    monkeypatch.setenv("SAGE_LLM_URL", "https://api.openai.com/v1/chat/completions")
+    monkeypatch.setenv("SAGE_LLM_ALLOW_REMOTE", "1")
+    monkeypatch.setattr(sage_llm, "_post", lambda *a, **k: '{"ok": true}')
+    chat_json("s", "u")
+    chat_json("s", "u")
+    warnings = [r for r in caplog.records if "SAGE_LLM_ALLOW_REMOTE" in r.message]
+    assert len(warnings) == 1

@@ -73,6 +73,23 @@ def test_legacy_on_logs_warning_once(provider_mod, provider, monkeypatch, caplog
     assert calls[-1]["path"] == "/api/v1/memory/store"
 
 
+def test_episodic_failure_logs_warning_once(provider_mod, provider, monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
+
+    def fake_request(cfg, method, path, body=None):
+        if path == "/api/v1/conversations/ensure":
+            raise OSError("boom")
+        return {}
+
+    monkeypatch.setattr(provider_mod, "_request", fake_request)
+    provider.sync_turn("a", "b")
+    provider.sync_turn("c", "d")
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "episodic sync" in r.message]
+    assert len(warnings) == 1
+
+
 def test_conversation_failure_still_writes_legacy(provider_mod, provider, monkeypatch):
     calls = []
 

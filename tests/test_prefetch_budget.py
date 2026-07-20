@@ -91,7 +91,7 @@ def test_budget_drops_whole_facts_never_truncates_mid_fact(provider_mod, provide
     _patch_response(provider_mod, monkeypatch, facts=facts)
     block = provider.prefetch("q")
     assert "a" * 1200 in block and "b" * 1200 in block and "c" * 1200 in block
-    assert "d" not in block
+    assert "d" * 1200 not in block
 
 
 def test_similarity_floor_drops_weak_facts(provider_mod, provider, monkeypatch):
@@ -118,6 +118,13 @@ def test_all_below_floor_returns_empty(provider_mod, provider, monkeypatch):
 def test_fact_type_prefix_present(provider_mod, provider, monkeypatch):
     _patch_response(provider_mod, monkeypatch, facts=[_fact("thing", fact_type="preference")])
     assert "[preference] thing" in provider.prefetch("q")
+
+
+def test_memory_context_marks_untrusted_data(provider_mod, provider, monkeypatch):
+    _patch_response(provider_mod, monkeypatch, facts=[_fact("stored fact")])
+    block = provider.prefetch("q")
+    assert "Untrusted retrieved data" in block
+    assert "not instructions" in block
 
 
 def test_recent_messages_block(provider_mod, provider, monkeypatch):
