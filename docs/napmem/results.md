@@ -121,3 +121,19 @@ All 10 R2 PRs merged in priority order (#23 → #24 → #25 → #26 → #27 → 
 **Deployment verified on the SAGE host:** migrations 09–14 applied (deploy script run twice per its self-update banner); `sage_app` can read `consolidation_state` but `api_key_hash` stays permission-denied; both agents reinstalled with the merged provider; gateway restarted.
 
 **Documentation standard (`5f79917`):** every module/class/function in `src/`, `client/`, and `scripts/` now carries a docstring (purpose + invariants + design rationale); test modules documented, test functions exempt by naming convention. Enforced by the new `scripts/lint_docstrings.py` (0 gaps at commit). CI green.
+
+---
+
+## Adversarial review Round 3 — 2026-07-20 (@ `fd14363`)
+
+Full write-up: [`ADVERSARIAL_REVIEW_R3.md`](ADVERSARIAL_REVIEW_R3.md), remediation: [`FIX_PLAN_R3.md`](FIX_PLAN_R3.md).
+
+**Verdict: APPROVE WITH CONDITIONS** — 15 fix PRs open (#33–#47), doc pack #48.
+
+| Priority | IDs | PRs |
+|---|---|---|
+| P1 | R3-R1, R3-R2, R3-S1, R3-S2, R3-P2 | #33, #34, #37, #38, #44 |
+| P2 | R3-R3, R3-R4, R3-S5, R3-S6, R3-P1, R3-P4, R3-P5 | #35–#36, #41–#43, #46–#47 |
+| P3 | R3-S3, R3-S4, R3-P3 | #39, #40, #45 |
+
+**Junior dev handoff:** [`JUNIOR_DEV_FULL_GUIDE_R3.md`](JUNIOR_DEV_FULL_GUIDE_R3.md)
