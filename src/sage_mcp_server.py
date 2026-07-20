@@ -350,6 +350,15 @@ def _similarity_score(distance: float) -> float:
     return max(0.0, 1.0 - distance)
 
 
+def _validate_search_embedding(embedding: list[float]) -> None:
+    """Shared guard for search endpoints (prefetch uses /memory/context)."""
+    if not any(embedding) or not all(math.isfinite(v) for v in embedding):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="embedding must be finite and non-zero (cosine distance undefined)",
+        )
+
+
 async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
     """Raise hnsw.ef_search for this transaction so recall holds when top_k
     approaches or exceeds the pgvector default (40). Transaction-local so it
@@ -874,11 +883,7 @@ async def memory_search(request: Request, req: SearchRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="embedding required (384-dim vector)",
         )
-    if not any(req.embedding) or not all(math.isfinite(v) for v in req.embedding):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="embedding must be finite and non-zero (cosine distance undefined)",
-        )
+    _validate_search_embedding(req.embedding)
     hybrid = _hybrid_enabled() and bool(req.query)
     pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
     async with db_transaction(profile_id) as conn:
@@ -1088,6 +1093,7 @@ async def memory_context(request: Request, req: SearchRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="embedding required (384-dim vector)",
         )
+    _validate_search_embedding(req.embedding)
 
     conversation_uuid = (
         parse_uuid(req.conversation_id, field="conversation_id")
