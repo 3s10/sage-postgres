@@ -191,6 +191,24 @@ Security review passes for NapMem fleet rollout when:
 ## Related documents
 
 - [`ADVERSARIAL_REVIEW.md`](ADVERSARIAL_REVIEW.md) — full code/doc audit
+- [`ADVERSARIAL_REVIEW_R2.md`](ADVERSARIAL_REVIEW_R2.md) — Round 2 audit (2026-07-19 @ `97c9a99`)
 - [`FIX_PLAN.md`](FIX_PLAN.md) — remediation steps and tests
+- [`FIX_PLAN_R2.md`](FIX_PLAN_R2.md) — Round 2 remediation (PRs #23–#31)
 - [`docs/DATA_GOVERNANCE.md`](../DATA_GOVERNANCE.md) — PII and profile tiers
 - [`docs/DEPLOYMENT.md`](../DEPLOYMENT.md) — TLS and nginx hardening
+
+---
+
+## Round 2 update (2026-07-19 @ `97c9a99`)
+
+Post-remediation audit found **fresh-install grant gaps** and **medium robustness issues**.
+
+| ID | Was | Fix PR | Status |
+|---|---|---|---|
+| R-S1/R-S2 | Missing NapMem table + profile_doc grants | #23 | Open |
+| R-S3 / S-M1 | `database_size_total` whole-DB leak | #24 | Open |
+| R-S4 / S-M3 | Tool `str(exc)` leak | #25 | Open |
+| R-S5 / S-M2 | No public LLM URL guard | #26 | Open |
+| S-H1, S-H2 | Auth IP + worker list | Round 1 | **Fixed** |
+
+**Round 2 sign-off:** merge PRs #23–#26 minimum before multi-tenant hosting; #27–#31 before worker quality gate.

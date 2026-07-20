@@ -2,7 +2,9 @@
 
 > **Start here for the full handoff:** [`JUNIOR_DEV_FULL_GUIDE.md`](JUNIOR_DEV_FULL_GUIDE.md) — background, architecture, step-by-step fixes, verification, troubleshooting.
 
-**Read first:** [`ADVERSARIAL_REVIEW.md`](ADVERSARIAL_REVIEW.md) (what's wrong), [`FIX_PLAN.md`](FIX_PLAN.md) (verify/fix/test per item).
+> **Round 2 open:** [`JUNIOR_DEV_TASKS_R2.md`](JUNIOR_DEV_TASKS_R2.md) — PRs #23–#31
+
+**Read first:** [`ADVERSARIAL_REVIEW_R2.md`](ADVERSARIAL_REVIEW_R2.md) (Round 2), [`FIX_PLAN_R2.md`](FIX_PLAN_R2.md)
 
 Each task below is one pull request. Work **top to bottom** — later tasks depend on earlier ones.
 
