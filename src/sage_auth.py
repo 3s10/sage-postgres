@@ -61,6 +61,9 @@ if __name__ == "__main__":
     from unittest.mock import AsyncMock, MagicMock
 
     async def _self_check() -> None:
+        """Smoke test with a mocked pool: an invalid hash must raise
+        AuthenticationError, never leak past verify.
+        """
         pool = MagicMock()
         conn = AsyncMock()
         pool.acquire.return_value.__aenter__.return_value = conn

@@ -15,6 +15,9 @@ ITERATIONS = int(os.environ.get("BENCH_AUTH_ITERATIONS", "200"))
 
 
 async def main() -> None:
+    """Measure verify_bearer_token latency cold (Argon2 every call) vs warm
+    (auth cache), printing per-pass timings. Seeds a throwaway key first.
+    """
     ph = PasswordHasher()
     token = "sk_" + secrets.token_urlsafe(32)
     prefix = token[:8]

@@ -35,6 +35,7 @@ PHASE4_DISPATCH_CANDIDATES = (
 
 
 def _class_methods(path: Path, class_name: str) -> set[str]:
+    """Method names defined on a class node (AST, no import needed)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
@@ -47,6 +48,7 @@ def _class_methods(path: Path, class_name: str) -> set[str]:
 
 
 def _try_load_base(hermes_path: Path | None):
+    """Locate and parse the Hermes MemoryProvider base class source."""
     if hermes_path is None or not hermes_path.is_dir():
         return None
     if str(hermes_path) not in sys.path:
@@ -59,6 +61,9 @@ def _try_load_base(hermes_path: Path | None):
 
 
 def main() -> int:
+    """Compare the Hermes base-class hooks against our provider's methods;
+    print PASS/PARTIAL/FAIL for the Phase 4 dispatch contract.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--hermes-agent-path", type=Path, default=None)
     args = parser.parse_args()

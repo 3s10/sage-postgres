@@ -80,12 +80,14 @@ _REF_LABELS: dict[str, str] = {
 
 @dataclass
 class MigrationStats:
+    """Per-store counters (read/upserted/skipped/errors) for the report."""
     store: str
     rows_read: int = 0
     rows_written: int = 0
 
 
 def parse_uuid(value: str, *, label: str = "id") -> uuid.UUID:
+    """Strict UUID parse with a labeled error message."""
     try:
         return uuid.UUID(str(value))
     except ValueError as exc:
@@ -104,6 +106,8 @@ def as_uuid(value: str | int | None, *, label: str) -> uuid.UUID:
 
 
 def count_empty_ids(db_path: Path, table: str, pk_col: str) -> int:
+    """Count SQLite rows with NULL/empty primary keys (they can't be
+    migrated deterministically and are reported, not silently dropped)."""
     if not db_path.exists():
         return 0
     conn = sqlite3.connect(db_path)
@@ -124,24 +128,33 @@ def count_empty_ids(db_path: Path, table: str, pk_col: str) -> int:
 
 
 def sqlite_row(row: sqlite3.Row) -> dict:
+    """sqlite3.Row -> dict (Rows don't support .get())."""
     return dict(row)
 
 
 def row_get(row: sqlite3.Row, key: str, default=None):
+    """Column access with default for schema drift across legacy DBs."""
     d = sqlite_row(row)
     return d.get(key, default)
 
 
 def build_sqlite_paths(sage_dir: Path) -> dict[str, Path]:
+    """Map store name -> SQLite file path under the legacy SAGE dir."""
     return {store: sage_dir / filename for store, filename in STORE_DB.items()}
 
 
 def get_advisory_lock_id(store_name: str, version: str = MIGRATION_VERSION) -> int:
+    """Stable signed-64-bit lock key from (store, migration version) so
+    concurrent runs of the same store serialize.
+    """
     h = hashlib.sha256(f"{store_name}:{version}".encode()).digest()
     return int.from_bytes(h[:8], byteorder="big", signed=True)
 
 
 def compute_checksum(rows: list[dict]) -> str:
+    """Deterministic digest over a batch of rows, recorded in
+    migration_state to detect source drift between resume runs.
+    """
     data = json.dumps(rows, sort_keys=True, default=str)
     return hashlib.sha256(data.encode()).hexdigest()
 
@@ -153,6 +166,9 @@ async def resolve_profile_id(
     schema_dsn: str | None,
     create: bool,
 ) -> str:
+    """Turn the --profile argument (uuid or name) into a profile uuid,
+    optionally creating the profile via the schema DSN when --create.
+    """
     try:
         pid = str(parse_uuid(profile_arg))
         async with pool.acquire() as conn:
@@ -206,6 +222,9 @@ def fetch_sqlite_batch(
     resume_from: str,
     batch_size: int,
 ) -> list[dict]:
+    """Read one resumable batch from the store's SQLite table, keyed after
+    resume_from (checkpointed source id).
+    """
     if not db_path.exists():
         return []
 
@@ -227,6 +246,9 @@ def fetch_sqlite_batch(
 
 
 def get_upsert_sql(store_name: str) -> str:
+    """Per-store INSERT ... ON CONFLICT statement targeting the (source_id,
+    profile_id) identity so re-runs are idempotent.
+    """
     sql_map = {
         "graph_nodes": """
             INSERT INTO nodes (id, source_id, profile_id, node_type, label, properties, created_at, updated_at)
@@ -291,12 +313,14 @@ def get_upsert_sql(store_name: str) -> str:
 
 
 def coerce_uuid(value: str | None, *, field: str) -> uuid.UUID | None:
+    """Optional-UUID parse with labeled errors (None passes through)."""
     if value is None or value == "":
         return None
     return as_uuid(value, label=_REF_LABELS.get(field, field))
 
 
 def _guard_field(value: str | None, *, field: str) -> str | None:
+    """Apply the PII policy to one nullable text field before persistence."""
     if value is None:
         return None
     return guard_text(str(value), field=field)
@@ -319,6 +343,10 @@ def _parse_ts(value: object) -> datetime:
 
 
 def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
+    """Shape one SQLite row into the positional tuple get_upsert_sql expects
+    for this store: uuid coercions, timestamp parsing, PII guarding,
+    metadata allowlisting.
+    """
     if store_name == "graph_nodes":
         sqlite_id = str(row.get("id", "") or "")
         node_id = as_uuid(sqlite_id, label="node")
@@ -413,6 +441,9 @@ def transform_row(store_name: str, row: dict, profile_id: str) -> tuple:
 
 
 def load_embedding_for_fact(sage_dir: Path, fact_source_id: str) -> list[float] | None:
+    """Fetch the legacy embedding vector for a fact source id from the
+    SQLite embeddings store; None when absent (re-embedding handles it).
+    """
     emb_dir = sage_dir / "embeddings"
     if not emb_dir.is_dir():
         return None
@@ -442,6 +473,10 @@ async def migrate_store(
     profile_id: str,
     dry_run: bool,
 ) -> MigrationStats:
+    """Migrate one store end-to-end: advisory lock, resume from
+    migration_state checkpoint, batch fetch -> transform -> upsert inside
+    tenant transactions, checkpoint each batch. dry_run skips writes.
+    """
     stats = MigrationStats(store=store_name)
     db_path = sqlite_paths[store_name]
     lock_id = get_advisory_lock_id(store_name)
@@ -550,6 +585,9 @@ async def migrate_embeddings(
     profile_id: str,
     dry_run: bool,
 ) -> MigrationStats:
+    """Copy legacy fact embeddings into fact_embeddings_384, tolerating up
+    to EMBEDDING_MISSING_MAX_RATIO absent vectors before failing.
+    """
     stats = MigrationStats(store="semantic_embeddings")
     db_path = sqlite_paths["semantic_facts"]
     if not db_path.exists():
@@ -627,6 +665,9 @@ async def verify_migration(
     store_name: str,
     profile_id: str,
 ) -> bool:
+    """Count-and-sample verification of one migrated store against its
+    SQLite source; prints discrepancies, returns overall pass/fail.
+    """
     table, _pk_col = STORE_TABLE_MAP[store_name]
     db_path = sqlite_paths[store_name]
 
@@ -694,6 +735,9 @@ async def verify_migration(
 
 
 async def main() -> None:
+    """CLI: migrate selected stores (or all) for one profile, then verify.
+    See --help for flags (--dry-run, --create-profile, --stores...).
+    """
     parser = argparse.ArgumentParser(description="SAGE SQLite to PostgreSQL migration")
     parser.add_argument("--dry-run", action="store_true", help="Verify without writing")
     parser.add_argument("--profile", type=str, required=True, help="Profile UUID or name")

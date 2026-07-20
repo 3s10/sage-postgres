@@ -49,16 +49,26 @@ def _build_session_metadata(row_dict: dict[str, object]) -> str:
 
 
 def sqlite_dict(row: sqlite3.Row) -> dict:
+    """sqlite3.Row -> plain dict (Rows don't support .get())."""
     return dict(row)
 
 
 def row_get(row: sqlite3.Row, key: str, default=None):
+    """Safe column access on a sqlite3.Row: default when the column is absent
+    (legacy Hermes DBs differ in schema across versions).
+    """
     return sqlite_dict(row).get(key, default)
 
 
 class SectionParser:
+    """Split MEMORY.md-style files on the SECTION_DELIMITER into sections."""
+
     @staticmethod
     def parse(text: str) -> Iterator[dict]:
+        """Yield {content, hash} per section; oversized sections are truncated
+        to MAX_SECTION_LENGTH with a warning. Hash = sha256(lower/strip) —
+        the same normalization the facts text_hash upsert uses.
+        """
         for raw in text.split(SECTION_DELIMITER):
             content = raw.strip()
             if not content:
@@ -73,6 +83,9 @@ class SectionParser:
 
 
 def backup_sqlite(source_path: str, backup_path: str) -> None:
+    """Copy the SQLite source aside before ingest (cheap insurance; the
+    ingest itself is read-only on the SQLite side).
+    """
     conn = sqlite3.connect(source_path)
     backup = sqlite3.connect(backup_path)
     conn.backup(backup)
@@ -82,13 +95,19 @@ def backup_sqlite(source_path: str, backup_path: str) -> None:
 
 
 class EmbeddingGenerator:
+    """Thin sentence-transformers wrapper: lazy model load, one encode API.
+    Shared by ingest, the consolidation worker, and the eval harness so
+    every embedding in the system comes from the same model+normalization.
+    """
     def __init__(self, model_name: str = EMBEDDING_MODEL):
+        """Defer model load to first generate() call (import cost ~seconds)."""
         from sentence_transformers import SentenceTransformer  # lazy: heavy optional dependency
 
         self.model = SentenceTransformer(model_name)
         self.model_version = model_name
 
     def generate(self, text: str) -> list[float]:
+        """Normalized 384-dim embedding for one text."""
         import numpy as np
 
         embedding = self.model.encode(text, convert_to_numpy=True)
@@ -105,12 +124,20 @@ def _profile_lock_key(profile_id: str) -> int:
 
 
 async def _acquire_profile_lock(conn: asyncpg.Connection, profile_id: str) -> None:
+    """Blocking per-profile advisory lock (uuid -> signed 64-bit key) so two
+    ingests of the same profile serialize instead of interleaving.
+    """
     key = _profile_lock_key(profile_id)
     # xact_lock is auto-released on transaction end (commit or rollback)
     await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", key)
 
 
 async def ingest_sessions(sqlite_path: str, profile_id: str, conn: asyncpg.Connection) -> dict[str, str]:
+    """Upsert Hermes SQLite sessions as episodic conversations.
+    
+    Idempotent via source_id mapping; returns {sqlite_session_id ->
+    conversation uuid} for the message pass.
+    """
     sqlite_conn = sqlite3.connect(sqlite_path)
     sqlite_conn.row_factory = sqlite3.Row
     cursor = sqlite_conn.cursor()
@@ -182,6 +209,9 @@ async def ingest_messages(
     profile_id: str,
     conn: asyncpg.Connection,
 ) -> None:
+    """Upsert messages under their mapped conversations, preserving order
+    via sequence_number and guarding content through the PII policy.
+    """
     sqlite_conn = sqlite3.connect(sqlite_path)
     sqlite_conn.row_factory = sqlite3.Row
     total = 0
@@ -278,6 +308,9 @@ async def ingest_memory_md(
     conn: asyncpg.Connection,
     embedder: EmbeddingGenerator,
 ) -> int:
+    """Ingest a §-delimited memory file: each section becomes one fact of
+    the given fact_type, embedded and batch-upserted.
+    """
     if not Path(file_path).exists():
         print(f"  [SKIP] File not found: {file_path}")
         return 0
@@ -312,6 +345,11 @@ async def ingest_memory_md(
 
 
 async def _insert_facts_batch(conn: asyncpg.Connection, batch: list[dict], model_version: str) -> None:
+    """Upsert facts then embeddings. On a text_hash conflict the pre-existing
+    fact id survives, so embedding FKs are re-resolved from the DB before
+    insert — using the batch's fresh ids would violate the composite FK and
+    abort idempotent re-ingest (review H-1).
+    """
     await conn.executemany(
         """
         INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
@@ -358,6 +396,9 @@ async def _insert_facts_batch(conn: asyncpg.Connection, batch: list[dict], model
 
 
 async def verify_ingestion(sqlite_path: str, conn: asyncpg.Connection, profile_id: str) -> bool:
+    """Post-ingest count reconciliation between SQLite source and Postgres
+    per store; returns False (and prints deltas) on mismatch.
+    """
     sqlite_conn = sqlite3.connect(sqlite_path)
     sqlite_conn.row_factory = sqlite3.Row
 
@@ -406,6 +447,9 @@ async def verify_ingestion(sqlite_path: str, conn: asyncpg.Connection, profile_i
 
 
 async def main() -> None:
+    """CLI: ingest a Hermes SQLite dir (sessions, messages, memory files)
+    into one profile, then verify. See --help for flags.
+    """
     parser = argparse.ArgumentParser(description="Ingest Hermes default memory into SAGE")
     parser.add_argument("--hermes-db", required=True)
     parser.add_argument("--memories-dir", default="~/.hermes/memories")

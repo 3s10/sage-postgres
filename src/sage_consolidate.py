@@ -76,6 +76,7 @@ Output ONLY a JSON object: {"action": "store|skip|update|merge", "target_id": "<
 
 @dataclass
 class Turn:
+    """One paired user->assistant exchange from the episodic store."""
     user_msg_id: str
     assistant_msg_id: str
     user_text: str
@@ -85,6 +86,7 @@ class Turn:
 
 @dataclass
 class CycleStats:
+    """Counters for one consolidation cycle, logged per profile."""
     turns: int = 0
     extracted: int = 0
     actions: dict = field(default_factory=lambda: {
@@ -94,6 +96,11 @@ class CycleStats:
 
 
 async def _load_checkpoint(conn: asyncpg.Connection, profile_id: str) -> tuple[datetime, uuid.UUID]:
+    """Read (create if absent) this profile's resume cursor.
+    
+    Composite (created_at, message_id) keyset cursor — the id breaks ties
+    within one timestamp so same-instant messages are never skipped (I1).
+    """
     await conn.execute(
         "INSERT INTO consolidation_state (profile_id) VALUES ($1) ON CONFLICT DO NOTHING",
         profile_id,
@@ -157,6 +164,9 @@ def _pair_turns(rows) -> list[Turn]:
 
 
 async def _recent_records(conn: asyncpg.Connection, profile_id: str) -> list[str]:
+    """Latest typed facts, fed to the extractor as 'already known — do not
+    re-extract' context (the cheap half of deduplication).
+    """
     rows = await conn.fetch(
         """
         SELECT text FROM facts
@@ -201,6 +211,9 @@ def extract_records(llm, turns: list[Turn], recent: list[str]) -> list[dict]:
 
 
 async def _similar_active(conn: asyncpg.Connection, profile_id: str, fact_type: str, embedding) -> list[dict]:
+    """Top-K active same-type facts by cosine similarity: the candidate pool
+    for reconciliation. Similarity = 1 - pgvector cosine distance.
+    """
     rows = await conn.fetch(
         """
         SELECT f.id, f.text, f.source_message_ids, fe.embedding <=> $1 AS distance
@@ -265,6 +278,9 @@ async def _store_record(
 
 
 async def _supersede(conn: asyncpg.Connection, profile_id: str, old_id: str, new_id: str) -> None:
+    """Mark old_id superseded by new_id. Never deletes — superseded facts
+    drop out of retrieval (status filter) but stay inspectable by id.
+    """
     await conn.execute(
         "UPDATE facts SET status = 'superseded', superseded_by = $1, updated_at = NOW() "
         "WHERE id = $2 AND profile_id = $3",
@@ -356,6 +372,9 @@ Output ONLY JSON: {"profile_doc": "..."}"""
 
 
 def _truncate_sentence(text: str, limit: int) -> str:
+    """Cap text at limit, preferring the last sentence boundary past the
+    halfway point so truncation reads clean rather than mid-word.
+    """
     if len(text) <= limit:
         return text
     cut = text[:limit]
@@ -619,6 +638,12 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
 
 
 async def run_cycle(dsn: str, llm, embedder, only_profile: str | None = None) -> None:
+    """One worker cycle over all profiles (or one, when only_profile given).
+    
+    Connects fresh, registers the pgvector codec, enumerates profiles via
+    the SECURITY DEFINER list_profile_ids() (C2: sage_app cannot read the
+    profiles table), and logs a stats dict per profile.
+    """
     conn = await asyncpg.connect(dsn)
     await register_vector(conn)
     try:
@@ -634,6 +659,9 @@ async def run_cycle(dsn: str, llm, embedder, only_profile: str | None = None) ->
 
 
 def main() -> None:
+    """CLI entry: --once for cron/systemd-timer runs, --profile to debug a
+    single tenant; otherwise loops every SAGE_CONSOLIDATE_INTERVAL seconds.
+    """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="SAGE consolidation worker")
     parser.add_argument("--once", action="store_true", help="run one cycle and exit")
@@ -648,6 +676,7 @@ def main() -> None:
     embedder = EmbeddingGenerator()
 
     async def loop() -> None:
+        """Run cycles until --once or a non-positive interval stops us."""
         while True:
             await run_cycle(dsn, chat_json, embedder, args.profile)
             if args.once or interval <= 0:

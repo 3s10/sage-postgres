@@ -67,6 +67,10 @@ async def _legacy_turns(conn, profile_id: str, limit: int) -> list[Turn]:
 
 
 async def run(profile_id: str, n_turns: int, out_path: Path) -> None:
+    """Pull turns (episodic first, legacy blobs as fallback), run the real
+    extraction prompt in worker-sized batches, write records with empty
+    score fields for human 1-5 grading.
+    """
     conn = await asyncpg.connect(os.environ["SAGE_DSN"])
     await register_vector(conn)
     try:
@@ -108,6 +112,7 @@ async def run(profile_id: str, n_turns: int, out_path: Path) -> None:
 
 
 def main() -> None:
+    """CLI wrapper: --profile (required), --turns, --out."""
     p = argparse.ArgumentParser(description="NapMem extraction quality spike")
     p.add_argument("--profile", required=True, help="profile uuid")
     p.add_argument("--turns", type=int, default=50)

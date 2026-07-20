@@ -36,7 +36,12 @@ SAFE_DB_FILES = frozenset({
 
 
 class TenantBoundaryChecker(ast.NodeVisitor):
+    """AST visitor flagging raw asyncpg calls on connections not bound by a
+    recognized tenant-scoped context manager. Lexical by design: it cannot
+    follow conns across function boundaries, hence SAFE_DB_FUNCTIONS/FILES.
+    """
     def __init__(self, filename: str):
+        """Track per-scope allowed/sqlite variable names and collected findings."""
         self.filename = filename
         self.allowed_names: set[str] = set()
         self.sqlite_names: set[str] = set()
@@ -44,6 +49,9 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         self.bad: list[str] = []
 
     def _is_sqlite_target(self, node: ast.AST) -> bool:
+        """True when the call target is a known SQLite handle (always allowed —
+        SQLite is local staging, not the tenant data plane).
+        """
         if isinstance(node, ast.Name):
             return node.id in SQLITE_NAMES or node.id in self.sqlite_names
         if isinstance(node, ast.Attribute):
@@ -51,6 +59,7 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         return False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        """Enter a function scope; suppress findings inside SAFE_DB_FUNCTIONS."""
         old = self.in_safe_function
         qualified = f"{self.filename}::{node.name}"
         self.in_safe_function = qualified in SAFE_DB_FUNCTIONS
@@ -58,6 +67,7 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         self.in_safe_function = old
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        """Async twin of visit_FunctionDef."""
         old = self.in_safe_function
         qualified = f"{self.filename}::{node.name}"
         self.in_safe_function = qualified in SAFE_DB_FUNCTIONS
@@ -67,6 +77,7 @@ class TenantBoundaryChecker(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         # Heuristic: variables assigned from sqlite3.connect(...) or .cursor()
         # are SQLite staging handles.
+        """Learn SQLite handle names from sqlite3.connect()/.cursor() assigns."""
         if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute):
             if node.value.func.attr == "connect" and isinstance(node.value.func.value, ast.Name) and node.value.func.value.id == "sqlite3":
                 for target in node.targets:
@@ -79,6 +90,9 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        """Add `as` targets of recognized context managers (db_transaction,
+        tenant_transaction, pool.acquire) to the allowed set for the block.
+        """
         new_allowed = set(self.allowed_names)
         new_sqlite = set(self.sqlite_names)
         for item in node.items:
@@ -114,6 +128,7 @@ class TenantBoundaryChecker(ast.NodeVisitor):
         self.sqlite_names = old_sqlite
 
     def visit_Call(self, node: ast.Call) -> None:
+        """Flag DB-method calls whose target variable is not currently allowed."""
         if isinstance(node.func, ast.Attribute) and node.func.attr in DB_METHODS:
             if self.filename in SAFE_DB_FILES:
                 return
@@ -129,6 +144,7 @@ class TenantBoundaryChecker(ast.NodeVisitor):
 
 
 def main() -> int:
+    """Lint every src/*.py; print findings; exit 1 when any exist."""
     print("WARN: chained DB calls (e.g., (await pool.acquire()).fetch) are not checked in v1")
     bad: list[str] = []
     for p in Path("src").rglob("*.py"):

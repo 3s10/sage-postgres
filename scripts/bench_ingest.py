@@ -14,6 +14,7 @@ DSN = os.environ.get("SAGE_DSN", "postgresql://sage_app@localhost/sage")
 
 
 def build_db(path: str, sessions: int, messages_per_session: int) -> None:
+    """Synthesize a small Hermes-shaped SQLite DB (sessions + messages)."""
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE sessions (id TEXT, started_at REAL, title TEXT, source TEXT)")
     conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, created_at REAL)")
@@ -31,6 +32,7 @@ def build_db(path: str, sessions: int, messages_per_session: int) -> None:
 
 
 async def main() -> None:
+    """Time first ingest vs idempotent re-ingest of the synthetic DB."""
     from hermes_ingest import ingest_sessions
 
     db_path = "/tmp/bench_ingest.db"

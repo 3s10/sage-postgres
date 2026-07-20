@@ -56,6 +56,7 @@ from sage_types import FactType
 # ── Configuration ──────────────────────────────────────────────────────────
 
 def _require_dsn() -> str:
+    """SAGE_DSN from env or die at import — the server is useless without it."""
     dsn = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
     if not dsn or "://" not in dsn:
         raise SystemExit(f"SAGE_DSN must be a valid PostgreSQL connection string, got {dsn!r}")
@@ -63,6 +64,7 @@ def _require_dsn() -> str:
 
 
 def _env_int(name: str, default: int) -> int:
+    """Integer env var with default; dies loudly on non-numeric values."""
     raw = os.getenv(name, str(default))
     try:
         return int(raw)
@@ -116,7 +118,9 @@ _request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 
 
 class _RequestIdFilter(logging.Filter):
+    """Logging filter injecting the per-request id (contextvar) into records."""
     def filter(self, record: logging.LogRecord) -> bool:
+        """Stamp record.request_id from the request contextvar; always logs."""
         record.request_id = _request_id_ctx.get()
         return True
 
@@ -143,6 +147,7 @@ class SearchRequest(BaseModel):
     @field_validator("embedding")
     @classmethod
     def _embedding_finite(cls, v: list[float] | None) -> list[float] | None:
+        """Reject NaN/inf embedding components (cosine distance undefined)."""
         if v is not None and not all(math.isfinite(x) for x in v):
             raise ValueError("embedding must not contain NaN or Inf")
         return v
@@ -163,6 +168,7 @@ class StoreRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
+        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
         if len(json.dumps(v)) > MAX_METADATA_SIZE:
             raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
         return v
@@ -170,6 +176,7 @@ class StoreRequest(BaseModel):
     @field_validator("embedding")
     @classmethod
     def _embedding_finite(cls, v: list[float]) -> list[float]:
+        """Reject NaN/inf embedding components (cosine distance undefined)."""
         if not all(math.isfinite(x) for x in v):
             raise ValueError("embedding must not contain NaN or Inf")
         return v
@@ -192,6 +199,7 @@ class CreateConversationRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
+        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
         if len(json.dumps(v)) > MAX_METADATA_SIZE:
             raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
         return v
@@ -208,6 +216,7 @@ class EnsureConversationRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
+        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
         if len(json.dumps(v)) > MAX_METADATA_SIZE:
             raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
         return v
@@ -243,6 +252,7 @@ class AppendMessageRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
+        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
         if len(json.dumps(v)) > MAX_METADATA_SIZE:
             raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
         return v
@@ -260,6 +270,9 @@ class AttachmentUpload(BaseModel):
     @classmethod
     def _decode_base64(cls, v: object) -> object:
         # pydantic maps JSON str -> bytes via utf-8, not base64; decode here
+        """Decode base64 payloads explicitly — pydantic maps JSON str->bytes via
+        utf-8, which is never what an attachment upload means.
+        """
         if isinstance(v, str):
             try:
                 return base64.b64decode(v, validate=True)
@@ -285,6 +298,7 @@ _pool: asyncpg.Pool | None = None
 
 
 def parse_uuid(value: str, *, field: str = "id") -> uuid.UUID:
+    """Parse a path/body UUID or raise 422 with the offending field name."""
     try:
         return uuid.UUID(value)
     except ValueError as exc:
@@ -347,6 +361,9 @@ def guard_sensitive_attachment(
 
 def _similarity_score(distance: float) -> float:
     # pgvector cosine distance is in [0, 2] for normalized vectors
+    """Map pgvector cosine distance to a [0,1] similarity (1 - distance,
+    clamped at 0). Clients floor on this value (PREFETCH_SIMILARITY_FLOOR).
+    """
     return max(0.0, 1.0 - distance)
 
 
@@ -368,6 +385,7 @@ async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
 
 
 def _search_hit(row: asyncpg.Record) -> dict:
+    """Shape one facts row into the legacy search-hit dict (distance+score)."""
     dist = float(row["distance"])
     return {
         "fact_id": str(row["id"]),
@@ -387,6 +405,9 @@ RRF_K = 60  # standard reciprocal-rank-fusion constant; same value the NapMem pa
 def _hybrid_enabled() -> bool:
     # Read per call (not at import) so ops can flip the flag without a code
     # change and tests can monkeypatch the env.
+    """SAGE_HYBRID_SEARCH flag, read per request so ops can flip it without
+    a restart and tests can monkeypatch the env.
+    """
     return os.getenv("SAGE_HYBRID_SEARCH", "off").strip().lower() == "on"
 
 
@@ -497,6 +518,9 @@ def _rrf_merge(vector_rows: list[dict], keyword_rows: list[dict], top_k: int) ->
 
 def _hybrid_pool_k(top_k: int) -> int:
     # Deeper per-arm pool fuses better; cap respects the top_k <= 50 contract.
+    """Per-arm candidate pool for RRF: deeper than top_k fuses better;
+    capped at 50 to respect the API's top_k contract.
+    """
     return min(top_k * 4, 50)
 
 
@@ -691,6 +715,7 @@ app = FastAPI(
 
 @app.exception_handler(CheckViolationError)
 async def check_violation_handler(request: Request, exc: CheckViolationError) -> JSONResponse:
+    """Map Postgres CHECK violations to 422 with a safe, generic detail."""
     request_id = _request_id_ctx.get("-")
     logger.warning("Constraint violation request_id=%s", request_id)
     return JSONResponse(
@@ -701,6 +726,7 @@ async def check_violation_handler(request: Request, exc: CheckViolationError) ->
 
 @app.exception_handler(asyncpg.PostgresError)
 async def postgres_error_handler(request: Request, exc: asyncpg.PostgresError) -> JSONResponse:
+    """Catch-all Postgres error -> 500 without leaking SQL/DSN details."""
     request_id = _request_id_ctx.get("-")
     logger.warning("Database error request_id=%s", request_id)
     return JSONResponse(

@@ -31,6 +31,7 @@ from hermes_ingest import EmbeddingGenerator
 
 @dataclass
 class GoldenQuery:
+    """One golden-set line: query + substrings a correct top-5 must contain."""
     query: str
     expect_substrings: list[str]
     category: str = "exact"
@@ -39,6 +40,7 @@ class GoldenQuery:
 
 @dataclass
 class QueryResult:
+    """Per-query evaluation outcome (hit, precision, MRR, empty-correct)."""
     query: GoldenQuery
     texts: list[str]
     latencies_ms: list[float]
@@ -49,6 +51,7 @@ class QueryResult:
 
 
 def load_golden(path: Path) -> list[GoldenQuery]:
+    """Parse golden_queries.jsonl; blank lines and #-comments are skipped."""
     rows: list[GoldenQuery] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -67,6 +70,9 @@ def load_golden(path: Path) -> list[GoldenQuery]:
 
 
 def _texts_match(texts: list[str], expect: list[str]) -> bool:
+    """Hit test: every expected substring appears somewhere in the top-k
+    (case-insensitive, across the concatenated texts).
+    """
     if not expect:
         return True
     blob = "\n".join(texts).lower()
@@ -74,6 +80,7 @@ def _texts_match(texts: list[str], expect: list[str]) -> bool:
 
 
 def _precision_at_k(texts: list[str], expect: list[str], k: int = 5) -> float:
+    """Fraction of top-k results individually containing all substrings."""
     if not expect:
         return 0.0
     hits = sum(1 for t in texts[:k] if all(sub.lower() in t.lower() for sub in expect))
@@ -81,6 +88,7 @@ def _precision_at_k(texts: list[str], expect: list[str], k: int = 5) -> float:
 
 
 def _reciprocal_rank(texts: list[str], expect: list[str]) -> float:
+    """1/rank of the first fully-matching result, 0 when none match."""
     if not expect:
         return 0.0
     for i, t in enumerate(texts, start=1):
@@ -98,6 +106,12 @@ def search_http(
     top_k: int = 5,
     floor: float = 0.0,
 ) -> tuple[list[str], float]:
+    """One /memory/search call mirroring the production client pipeline:
+    sends query text (enables hybrid FTS) and applies the same similarity
+    floor prefetch uses, so metrics measure what the agent actually sees.
+    Pre-Phase-1 servers return no score field -> floor is a no-op (raw
+    baseline behavior reproduced exactly).
+    """
     t0 = time.perf_counter()
     resp = client.post(
         f"{base_url.rstrip('/')}/api/v1/memory/search",
@@ -124,6 +138,9 @@ def evaluate_query(
     gq: GoldenQuery,
     texts: list[str],
 ) -> QueryResult:
+    """Score one query. Negative queries (no expected substrings) pass when
+    the floored result set is empty — spurious hits are the failure.
+    """
     negative = gq.category == "negative" or not gq.expect_substrings
     if negative:
         hit = len(texts) == 0 or not any(t.strip() for t in texts)
@@ -147,7 +164,9 @@ def evaluate_query(
 
 
 def summarize(results: list[QueryResult]) -> dict:
+    """Aggregate per-category and overall metrics from individual results."""
     def agg(name: str, subset: list[QueryResult]) -> dict:
+        """Metric rollup for one subset (n, hit@5, precision@5, MRR, empty-correct)."""
         if not subset:
             return {"n": 0}
         negs = [r for r in subset if r.empty_correct is not None]
@@ -172,6 +191,9 @@ def summarize(results: list[QueryResult]) -> dict:
 
 
 def main() -> int:
+    """CLI: run the golden set against a live server, print per-query PASS/
+    FAIL + a diff-friendly summary line, optionally write JSON via --out.
+    """
     parser = argparse.ArgumentParser(description="NapMem retrieval eval harness")
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--api-key", required=True)

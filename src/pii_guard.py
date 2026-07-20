@@ -7,6 +7,7 @@ from enum import Enum
 
 
 class PiiPolicy(str, Enum):
+    """What to do on detection: OFF (report only), REJECT (raise), REDACT."""
     OFF = "off"
     REJECT = "reject"
     REDACT = "redact"
@@ -14,6 +15,7 @@ class PiiPolicy(str, Enum):
 
 @dataclass(frozen=True)
 class PiiHit:
+    """One detection: kind + (start, end) span in the scanned text."""
     kind: str
     span: tuple[int, int]
 
@@ -59,6 +61,9 @@ _REDACT_LABEL = {
 
 
 def _luhn_valid(digits: str) -> bool:
+    """Luhn checksum for candidate card numbers — kills most false positives
+    from the broad 13-19-digit pattern (timestamps, ids).
+    """
     if not digits.isdigit() or not 13 <= len(digits) <= 19:
         return False
     total = 0
@@ -83,6 +88,7 @@ def _normalize_evasion(text: str) -> str:
 
 
 def _merge_hits(hits: list[PiiHit]) -> list[PiiHit]:
+    """Sort by span and coalesce overlaps so redaction never double-splices."""
     if not hits:
         return hits
     ordered = sorted(hits, key=lambda h: (h.span[0], h.span[1]))
@@ -97,6 +103,9 @@ def _merge_hits(hits: list[PiiHit]) -> list[PiiHit]:
 
 
 def _find_context_ssn(text: str) -> list[PiiHit]:
+    """SSNs the bare patterns miss: digits following an 'SSN'/'social
+    security' cue, including unhyphenated 9-digit runs.
+    """
     hits: list[PiiHit] = []
     for match in _CONTEXT_SSN.finditer(text):
         hits.append(PiiHit("ssn", match.span()))
@@ -104,10 +113,12 @@ def _find_context_ssn(text: str) -> list[PiiHit]:
 
 
 def _find_pem_blocks(text: str) -> list[PiiHit]:
+    """PEM private-key blocks (bounded lookahead to cap regex work)."""
     return [PiiHit("private_key", m.span()) for m in _PEM_BLOCK.finditer(text)]
 
 
 def _scan_patterns(text: str) -> list[PiiHit]:
+    """One pass of all detectors over text; card hits are Luhn-filtered."""
     hits: list[PiiHit] = []
     for kind, pattern in _PATTERNS:
         for match in pattern.finditer(text):
@@ -142,10 +153,12 @@ def _find_pii_with_source(text: str) -> tuple[str, list[PiiHit]]:
 
 
 def find_pii(text: str) -> list[PiiHit]:
+    """Merged hits for text (verbatim pass, then evasion-normalized pass)."""
     return _find_pii_with_source(text)[1]
 
 
 def pii_kinds(text: str) -> list[str]:
+    """Sorted unique kinds present in text — the cheap yes/no+why check."""
     return sorted({h.kind for h in find_pii(text)})
 
 

@@ -38,6 +38,7 @@ PREFETCH_FACT_CAP = 200  # baseline: current 200-char truncation
 
 
 def _percentile(values: list[float], pct: float) -> float:
+    """Nearest-rank percentile of a sample list."""
     if not values:
         return 0.0
     ordered = sorted(values)
@@ -46,6 +47,9 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 def _format_prefetch(results: list[dict]) -> str:
+    """Reproduce the client's prefetch block formatting so the benchmark
+    measures the full real pipeline, not just the HTTP call.
+    """
     lines = ["## SAGE Memory Context\n"]
     remaining = PREFETCH_TOTAL_BUDGET
     for r in results:
@@ -58,6 +62,9 @@ def _format_prefetch(results: list[dict]) -> str:
 
 
 async def bench_sql(iterations: int) -> list[float]:
+    """Mode 'sql': vector search latency straight against Postgres (no HTTP)
+    — isolates DB cost from server/network cost.
+    """
     profile_id = str(uuid.uuid4())
     conn = await asyncpg.connect(DSN)
     fact_id = uuid.uuid4()
@@ -104,6 +111,9 @@ async def bench_sql(iterations: int) -> list[float]:
 
 
 def bench_http_search(base_url: str, api_key: str, iterations: int) -> list[float]:
+    """Mode 'http-search': /memory/search round-trips with a pre-computed
+    embedding — isolates server+network cost from embed cost.
+    """
     if httpx is None:
         raise RuntimeError("httpx required for HTTP modes")
     embedder = EmbeddingGenerator()
@@ -124,6 +134,9 @@ def bench_http_search(base_url: str, api_key: str, iterations: int) -> list[floa
 
 
 def bench_prefetch(base_url: str, api_key: str, iterations: int) -> list[float]:
+    """Mode 'prefetch': embed + search + format per iteration — the full
+    agent-visible latency, comparable to the Phase 0 baseline numbers.
+    """
     if httpx is None:
         raise RuntimeError("httpx required for HTTP modes")
     embedder = EmbeddingGenerator()
@@ -145,12 +158,16 @@ def bench_prefetch(base_url: str, api_key: str, iterations: int) -> list[float]:
 
 
 def _print_stats(mode: str, times: list[float]) -> None:
+    """Print p50/p95/mean for one benchmark series."""
     p50 = statistics.median(times)
     p95 = _percentile(times, 0.95)
     print(f"mode={mode} n={len(times)} p50_ms={p50:.3f} p95_ms={p95:.3f} mean_ms={statistics.mean(times):.3f}")
 
 
 async def main() -> None:
+    """CLI dispatcher over the three modes; reads sage.env for connection
+    defaults so it runs identically on agent hosts and the SAGE host.
+    """
     parser = argparse.ArgumentParser(description="Benchmark SAGE memory paths")
     parser.add_argument(
         "--mode",

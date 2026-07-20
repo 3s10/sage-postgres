@@ -107,6 +107,11 @@ SAGE_TOOL_SCHEMAS = [
 
 
 def _load_env() -> dict:
+    """Read config from ~/.hermes/sage.env, then let process env override.
+    
+    Only the keys listed below may be overridden from the environment —
+    anything else in the file (comments, unknown keys) is carried as-is.
+    """
     cfg = {}
     if ENV_FILE.exists():
         for line in ENV_FILE.read_text().splitlines():
@@ -128,6 +133,10 @@ def _load_env() -> dict:
 
 
 def _get_ssl_context(cfg: dict) -> ssl.SSLContext | None:
+    """TLS context trusting SAGE_CA_CERT (self-signed lab cert) when set.
+    
+    Returns None to use system defaults when no custom CA is configured.
+    """
     ca_cert = cfg.get("SAGE_CA_CERT")
     if ca_cert and Path(ca_cert).exists():
         ctx = ssl.create_default_context(cafile=ca_cert)
@@ -136,6 +145,11 @@ def _get_ssl_context(cfg: dict) -> ssl.SSLContext | None:
 
 
 def _request(cfg: dict, method: str, path: str, body: dict | None = None):
+    """One JSON HTTP round-trip to the SAGE server (30s timeout).
+    
+    Raises on transport/HTTP errors — every caller wraps this in its own
+    try/except because memory must never break an agent turn.
+    """
     url = cfg["SAGE_BASE_URL"].rstrip("/") + path
     headers = {"Authorization": "Bearer " + cfg["SAGE_API_KEY"], "Content-Type": "application/json"}
     data = json.dumps(body).encode() if body else None
@@ -150,9 +164,11 @@ class SagePostgresMemoryProvider(MemoryProvider):
 
     @property
     def name(self) -> str:
+        """Provider id used in config.yaml (memory.provider: sage-postgres)."""
         return "sage-postgres"
 
     def __init__(self) -> None:
+        """All state is per-provider-instance; initialize() loads config."""
         self._cfg = None
         self._agent_id = "hermes"
         self._embed_model = None
@@ -184,10 +200,14 @@ class SagePostgresMemoryProvider(MemoryProvider):
         return self._embed_model
 
     def _embed(self, text: str) -> List[float]:
+        """384-dim normalized MiniLM embedding, computed locally (SAGE design:
+        clients embed; the server never sees raw text without a vector).
+        """
         model = self._ensure_embed_model()
         return model.encode([text], normalize_embeddings=True)[0].tolist()
 
     def is_available(self) -> bool:
+        """True when config exists and the server answers /health. Never raises."""
         try:
             cfg = _load_env()
             if not cfg.get("SAGE_BASE_URL") or not cfg.get("SAGE_API_KEY"):
@@ -198,6 +218,10 @@ class SagePostgresMemoryProvider(MemoryProvider):
             return False
 
     def initialize(self, session_id: str, **kwargs) -> None:
+        """Load config and bind this provider to a Hermes session. A session
+        change resets the cached conversation id (fresh episodic thread) and
+        the once-per-session failure-warning flag (R-R5).
+        """
         self._cfg = _load_env()
         self._agent_id = self._cfg.get("SAGE_AGENT_ID", "hermes")
         if session_id != self._session_id:
@@ -207,6 +231,10 @@ class SagePostgresMemoryProvider(MemoryProvider):
         logger.info("SAGE Postgres memory provider initialized (session %s)", session_id)
 
     def system_prompt_block(self) -> str:
+        """Static system-prompt text describing memory behavior. At tool tier
+        'full' it also carries the tool-use policy — with no RL training, this
+        prompt IS the navigation policy (see docs/napmem/phase4_navigation.md).
+        """
         base = (
             "Your long-term memory is stored in a shared SAGE PostgreSQL service. "
             "A user profile and relevant memory facts are injected automatically each turn."
@@ -221,6 +249,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         return base
 
     def _tool_tier(self) -> str:
+        """SAGE_TOOL_TIER from config: 'off' (default, no tools) or 'full'."""
         return (self._cfg or {}).get("SAGE_TOOL_TIER", "off").lower()
 
     def _get_profile_doc(self) -> str:
@@ -244,6 +273,13 @@ class SagePostgresMemoryProvider(MemoryProvider):
         return self._profile_doc
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
+        """Build the memory block injected before each agent turn.
+        
+        Pipeline (NapMem Phases 1+3): profile doc (TTL-cached) -> facts from
+        /memory/context filtered by PREFETCH_SIMILARITY_FLOOR and formatted
+        whole-fact-or-nothing under PREFETCH_TOTAL_BUDGET -> recent episodic
+        messages for recency. Any failure degrades to "" (warned once/session).
+        """
         if not self._cfg:
             return ""
         try:
@@ -326,6 +362,13 @@ class SagePostgresMemoryProvider(MemoryProvider):
             return None
 
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "") -> None:
+        """Persist one completed turn (NapMem Phase 2a dual-write).
+        
+        Writes user+assistant messages to the episodic store (the worker
+        extracts typed facts from there), and — until SAGE_LEGACY_TURN_FACTS=off
+        (Phase 2c) — also stores the legacy agent_memory turn blob. Also resets
+        the per-turn tool budget. All failures are logged and swallowed.
+        """
         if not self._cfg:
             return
         self._tool_calls_this_turn = 0
@@ -365,6 +408,12 @@ class SagePostgresMemoryProvider(MemoryProvider):
         # Phase 4, gated: untrained small models navigate memory WORSE than
         # passive retrieval (NapMem ablation, 48.4 vs 54.1) — tools are enabled
         # per agent, by a human, only for models big enough to navigate.
+        """Memory tools exposed to the model — empty unless SAGE_TOOL_TIER=full.
+        
+        Gated because untrained small models navigate memory WORSE than passive
+        retrieval (NapMem ablation 48.4 vs 54.1); enabling is a per-agent human
+        decision for capable models only.
+        """
         if self._tool_tier() != "full":
             return []
         return SAGE_TOOL_SCHEMAS
@@ -385,6 +434,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
             return json.dumps({"error": "memory tool failed"})
 
     def _tool_search_memory(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool: hybrid search over memory records (top-5, optional fact_type)."""
         query = args.get("query")
         if not query:
             return {"error": "missing required argument: query"}
@@ -403,6 +453,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
         ]}
 
     def _tool_get_messages(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool: raw episodic messages — session conversation when known, else
+        profile-global recency via /memory/context.
+        """
         limit = min(int(args.get("limit") or 10), 20)
         conv_id = args.get("conversation_id") or self._conversation_id
         if conv_id:
@@ -421,9 +474,11 @@ class SagePostgresMemoryProvider(MemoryProvider):
         ]}
 
     def _tool_list_topics(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool: list active topic tracks (titles + summaries only)."""
         return _request(self._cfg, "GET", "/api/v1/topics")
 
     def _tool_read_topic(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Tool: one topic track's full narrative + supporting record ids."""
         topic_id = args.get("topic_id")
         if not topic_id:
             return {"error": "missing required argument: topic_id"}
@@ -432,9 +487,11 @@ class SagePostgresMemoryProvider(MemoryProvider):
                 "record_ids": data.get("record_ids")}
 
     def shutdown(self) -> None:
+        """Hermes lifecycle hook; nothing to release (stateless HTTP client)."""
         pass
 
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
+        """Hermes lifecycle hook; per-turn sync already persisted everything."""
         pass
 
     def on_memory_write(
@@ -444,6 +501,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
         content: str,
         metadata: Dict[str, Any] | None = None,
     ) -> None:
+        """Hermes explicit-memory hook: store a user-directed memory as a fact.
+        Unlike sync_turn blobs this is intentional content, kept at Phase 2c.
+        """
         if not self._cfg or not content.strip():
             return
         try:
@@ -461,4 +521,5 @@ class SagePostgresMemoryProvider(MemoryProvider):
 
 
 def register(ctx) -> None:
+    """Hermes plugin entry point: registers this provider with the harness."""
     ctx.register_memory_provider(SagePostgresMemoryProvider())

@@ -1,3 +1,5 @@
+"""SQLite->Postgres migration hotfixes: uuid5 determinism, checksum,
+idempotent re-ingest, and the STORE_TABLE_MAP/migrate-store contract."""
 import json
 import os
 import sqlite3

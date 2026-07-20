@@ -56,6 +56,11 @@ def assert_llm_url_allowed(url: str) -> None:
 
 
 def _post(payload: dict, url: str, timeout: float) -> str:
+    """POST the chat payload and return choices[0].message.content.
+    
+    Wraps shape errors in LlmError; transport errors bubble to the caller
+    which wraps them (single place decides retry semantics).
+    """
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
@@ -84,6 +89,9 @@ def chat_json(system: str, user: str, *, max_tokens: int = 2048) -> dict:
     timeout = float(os.environ.get("SAGE_LLM_TIMEOUT_S", "120"))
 
     def attempt(extra: str = "") -> dict:
+        """One request+parse attempt; `extra` appends the corrective nudge on
+        the retry pass.
+        """
         payload = {
             "model": model,
             "messages": [
