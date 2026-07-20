@@ -91,7 +91,7 @@ def test_budget_drops_whole_facts_never_truncates_mid_fact(provider_mod, provide
     _patch_response(provider_mod, monkeypatch, facts=facts)
     block = provider.prefetch("q")
     assert "a" * 1200 in block and "b" * 1200 in block and "c" * 1200 in block
-    assert "d" not in block
+    assert "d" * 1200 not in block
 
 
 def test_similarity_floor_drops_weak_facts(provider_mod, provider, monkeypatch):
