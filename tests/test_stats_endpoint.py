@@ -32,10 +32,14 @@ def test_stats_shape_and_consistency(client, auth_headers):
         "conversations",
         "messages",
         "profile_storage_bytes",
+        "profile_storage_breakdown",
         "server_version",
     }
     assert data["facts"]["total"] == sum(data["facts"]["by_type"].values())
     assert data["facts"]["by_type"].get("concept", 0) >= 1
-    assert data["profile_storage_bytes"] >= len("stats endpoint seed fact")
+    breakdown = data["profile_storage_breakdown"]
+    assert breakdown["text_bytes"] >= len("stats endpoint seed fact")
+    assert breakdown["embedding_bytes"] == data["embeddings"] * 384 * 4
+    assert data["profile_storage_bytes"] == sum(breakdown.values())
     # every stored fact has an embedding row
     assert data["embeddings"] == data["facts"]["total"]

@@ -851,7 +851,7 @@ async def get_stats(request: Request):
         messages_count = await conn.fetchval(
             "SELECT COUNT(*) FROM messages WHERE profile_id = $1", profile_id
         )
-        profile_bytes = await conn.fetchval(
+        text_bytes = await conn.fetchval(
             """
             SELECT COALESCE(SUM(octet_length(text)), 0)::bigint
             FROM facts WHERE profile_id = $1
@@ -864,6 +864,17 @@ async def get_stats(request: Request):
             """,
             profile_id,
         )
+        embedding_bytes = int(embeddings_count) * EMBEDDING_DIM * 4
+        attachment_bytes = await conn.fetchval(
+            """
+            SELECT COALESCE(SUM(octet_length(ma.data)), 0)::bigint
+            FROM message_attachments ma
+            JOIN messages m ON m.id = ma.message_id
+            WHERE m.profile_id = $1
+            """,
+            profile_id,
+        )
+        profile_bytes = text_bytes + embedding_bytes + attachment_bytes
 
     by_type = {row["fact_type"]: row["count"] for row in fact_types}
     return {
@@ -873,6 +884,11 @@ async def get_stats(request: Request):
         "conversations": conversations_count,
         "messages": messages_count,
         "profile_storage_bytes": profile_bytes,
+        "profile_storage_breakdown": {
+            "text_bytes": text_bytes,
+            "embedding_bytes": embedding_bytes,
+            "attachment_bytes": attachment_bytes,
+        },
         "server_version": "2.0.0",
     }
 
