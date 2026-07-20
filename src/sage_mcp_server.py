@@ -377,6 +377,44 @@ def _validate_search_embedding(embedding: list[float]) -> None:
         )
 
 
+EMBED_VERIFY_MIN_COSINE = 0.85
+_store_embedder = None
+
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    """Cosine similarity for normalized or unnormalized 384-d vectors."""
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+def _get_store_embedder():
+    """Lazy-load MiniLM for optional store-path verification (R3-S2)."""
+    global _store_embedder
+    if _store_embedder is None:
+        from hermes_ingest import EmbeddingGenerator  # ponytail: heavy dep; opt-in only
+
+        _store_embedder = EmbeddingGenerator()
+    return _store_embedder
+
+
+def _resolve_store_embedding(text: str, client_embedding: list[float]) -> list[float]:
+    """Return embedding to persist. Optional server re-embed or verify."""
+    if os.getenv("SAGE_REEMBED_ON_STORE", "off").strip().lower() == "on":
+        return _get_store_embedder().generate(text)
+    if os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "off").strip().lower() == "on":
+        server_embedding = _get_store_embedder().generate(text)
+        if _cosine_similarity(client_embedding, server_embedding) < EMBED_VERIFY_MIN_COSINE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="embedding does not match text",
+            )
+    return client_embedding
+
+
 async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
     """Raise hnsw.ef_search for this transaction so recall holds when top_k
     approaches or exceeds the pgvector default (40). Transaction-local so it
@@ -638,14 +676,21 @@ async def check_rate_limit(profile_id: str) -> None:
     await _check_limit(f"pid:{profile_id}", SAGE_RATE_LIMIT_RPM, detail="Rate limit exceeded")
 
 
+def _trusted_proxy_hosts() -> frozenset[str]:
+    """Hosts allowed to supply X-Forwarded-For (default: local nginx only)."""
+    raw = os.getenv("SAGE_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
 def _client_ip(request: Request) -> str:
-    """Client IP for auth-failure throttling. Honours proxy headers on loopback."""
-    if request.client and request.client.host not in ("127.0.0.1", "::1"):
-        return request.client.host
+    """Client IP for auth-failure throttling. Honours proxy headers only from trusted proxies."""
+    peer = request.client.host if request.client else ""
+    if peer and peer not in _trusted_proxy_hosts():
+        return peer
     forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
     if forwarded:
         return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    return peer or "unknown"
 
 
 async def check_auth_failures(request: Request) -> None:
@@ -807,7 +852,7 @@ async def get_stats(request: Request):
         messages_count = await conn.fetchval(
             "SELECT COUNT(*) FROM messages WHERE profile_id = $1", profile_id
         )
-        profile_bytes = await conn.fetchval(
+        text_bytes = await conn.fetchval(
             """
             SELECT COALESCE(SUM(octet_length(text)), 0)::bigint
             FROM facts WHERE profile_id = $1
@@ -820,6 +865,17 @@ async def get_stats(request: Request):
             """,
             profile_id,
         )
+        embedding_bytes = int(embeddings_count) * EMBEDDING_DIM * 4
+        attachment_bytes = await conn.fetchval(
+            """
+            SELECT COALESCE(SUM(octet_length(ma.data)), 0)::bigint
+            FROM message_attachments ma
+            JOIN messages m ON m.id = ma.message_id
+            WHERE m.profile_id = $1
+            """,
+            profile_id,
+        )
+        profile_bytes = text_bytes + embedding_bytes + attachment_bytes
 
     by_type = {row["fact_type"]: row["count"] for row in fact_types}
     return {
@@ -829,6 +885,11 @@ async def get_stats(request: Request):
         "conversations": conversations_count,
         "messages": messages_count,
         "profile_storage_bytes": profile_bytes,
+        "profile_storage_breakdown": {
+            "text_bytes": text_bytes,
+            "embedding_bytes": embedding_bytes,
+            "attachment_bytes": attachment_bytes,
+        },
         "server_version": "2.0.0",
     }
 
@@ -957,6 +1018,7 @@ async def memory_store(request: Request, req: StoreRequest):
     metadata = guard_sensitive_json(req.metadata, field="metadata")
     text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
     fact_id = uuid.uuid4()
+    store_embedding = _resolve_store_embedding(text, req.embedding)
 
     async with db_transaction(profile_id) as conn:
         # Upsert fact with dedup via text_hash
@@ -995,7 +1057,7 @@ async def memory_store(request: Request, req: StoreRequest):
                 model_version = EXCLUDED.model_version,
                 updated_at = NOW()
             """,
-            actual_fact_id, profile_id, req.embedding, EMBEDDING_MODEL,
+            actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
         )
 
     return {"fact_id": str(actual_fact_id)}
@@ -1012,6 +1074,7 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
     await check_rate_limit(profile_id)
 
     results = []
+<<<<<<< HEAD
     for chunk_start in range(0, len(req.facts), BATCH_STORE_CHUNK):
         chunk = req.facts[chunk_start:chunk_start + BATCH_STORE_CHUNK]
         async with db_transaction(profile_id) as conn:
@@ -1038,6 +1101,33 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                     fact_id, profile_id, fact_req.fact_type.value, text, text_hash,
                     fact_req.source, fact_req.confidence, json.dumps(metadata),
                 )
+=======
+    for fact_req in req.facts:
+        text = guard_sensitive_text(fact_req.text, field="text")
+        metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
+        text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
+        fact_id = uuid.uuid4()
+        store_embedding = _resolve_store_embedding(text, fact_req.embedding)
+
+        async with db_transaction(profile_id) as conn:
+            await conn.execute(
+                """
+                INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT (profile_id, text_hash) DO UPDATE SET
+                    text = EXCLUDED.text,
+                    source = EXCLUDED.source,
+                    confidence = EXCLUDED.confidence,
+                    metadata = EXCLUDED.metadata,
+                    updated_at = NOW()
+                WHERE facts.text IS DISTINCT FROM EXCLUDED.text
+                   OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
+                   OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
+                """,
+                fact_id, profile_id, fact_req.fact_type.value, text, text_hash,
+                fact_req.source, fact_req.confidence, json.dumps(metadata),
+            )
+>>>>>>> origin/main
 
                 row = await conn.fetchrow(
                     "SELECT id FROM facts WHERE profile_id = $1 AND text_hash = $2",
@@ -1045,6 +1135,7 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                 )
                 actual_fact_id = row["id"]
 
+<<<<<<< HEAD
                 await conn.execute(
                     """
                     INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
@@ -1058,6 +1149,21 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                 )
 
                 results.append({"fact_id": str(actual_fact_id), "status": "stored"})
+=======
+            await conn.execute(
+                """
+                INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (fact_id, profile_id) DO UPDATE SET
+                    embedding = EXCLUDED.embedding,
+                    model_version = EXCLUDED.model_version,
+                    updated_at = NOW()
+                """,
+                actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
+            )
+
+        results.append({"fact_id": str(actual_fact_id), "status": "stored"})
+>>>>>>> origin/main
 
     return {"stored": len(results), "facts": results}
 
@@ -1295,7 +1401,7 @@ async def get_messages(
     async with db_transaction(profile_id) as conn:
         # Verify conversation exists and belongs to tenant
         conv = await conn.fetchrow(
-            "SELECT id FROM conversations WHERE id = $1", cid
+            "SELECT id FROM conversations WHERE id = $1 AND profile_id = $2", cid, profile_id
         )
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")

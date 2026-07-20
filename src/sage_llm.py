@@ -29,11 +29,18 @@ class LlmError(Exception):
 
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_remote_allow_warned = False
 
 
 def assert_llm_url_allowed(url: str) -> None:
     """Reject public LLM endpoints unless SAGE_LLM_ALLOW_REMOTE=1."""
+    global _remote_allow_warned
     if os.environ.get("SAGE_LLM_ALLOW_REMOTE") == "1":
+        if not _remote_allow_warned:
+            logger.warning(
+                "SAGE_LLM_ALLOW_REMOTE=1: consolidation may send episodic text to remote LLM endpoints"
+            )
+            _remote_allow_warned = True
         return
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):

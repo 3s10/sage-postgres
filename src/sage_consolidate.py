@@ -38,6 +38,11 @@ from sage_llm import LlmError, chat_json
 
 logger = logging.getLogger("sage_consolidate")
 
+
+class _BatchDeferred(Exception):
+    """Rollback the current reconcile batch without advancing the checkpoint."""
+
+
 TURN_BATCH_SIZE = 5            # paper's steady-state flush size
 RECENT_RECORDS_FOR_CONTEXT = 10
 SIMILAR_TOP_K = 5              # reconciliation candidate pool
@@ -315,29 +320,36 @@ async def reconcile_record(conn, llm, embedder, profile_id: str, record: dict) -
     target = next((c for c in candidates if c["id"] == str(verdict.get("target_id", ""))), None) \
         if isinstance(verdict, dict) else None
 
-    # The LLM proposes; the code disposes. Anything malformed becomes `store`.
+    # The LLM proposes; the code disposes. Malformed verdicts skip — never store
+    # duplicates when update/merge targets are missing or invalid (R3-R1).
     if action == "skip":
         if target:
             return "skipped"
         logger.warning("skip without resolvable target_id; not storing duplicate")
         return "skipped"
-    if action == "update" and target:
-        new_id = await _store_record(conn, profile_id, record["text"], record["type"],
-                                     record["source_message_ids"], embedding)
-        if new_id != target["id"]:
-            await _supersede(conn, profile_id, target["id"], new_id)
-        return "updated"
-    if action == "merge" and target:
+    if action == "update":
+        if target:
+            new_id = await _store_record(conn, profile_id, record["text"], record["type"],
+                                         record["source_message_ids"], embedding)
+            if new_id != target["id"]:
+                await _supersede(conn, profile_id, target["id"], new_id)
+            return "updated"
+        logger.warning("update without resolvable target_id; skipping duplicate")
+        return "skipped"
+    if action == "merge":
         merged_text = (verdict.get("merged_text") or "").strip()
-        if merged_text and len(merged_text) <= MAX_RECORD_CHARS:
+        if target and merged_text and len(merged_text) <= MAX_RECORD_CHARS:
             merged_src = sorted(set(record["source_message_ids"]) | set(target["source_message_ids"]))
             new_id = await _store_record(conn, profile_id, merged_text, record["type"],
                                          merged_src, embedder.generate(merged_text))
             if new_id != target["id"]:
                 await _supersede(conn, profile_id, target["id"], new_id)
             return "merged"
+        logger.warning("merge without valid target_id/merged_text; skipping duplicate")
+        return "skipped"
     if action not in (None, "store"):
-        logger.warning("malformed reconcile verdict %r; storing", action)
+        logger.warning("malformed reconcile verdict %r; skipping duplicate", action)
+        return "skipped"
     await _store_record(conn, profile_id, record["text"], record["type"],
                         record["source_message_ids"], embedding)
     return "stored"
@@ -568,71 +580,80 @@ async def _maybe_update_upper_layers(conn, llm, profile_id: str) -> None:
 
 
 async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict:
-    """One cycle for one profile. One transaction per turn batch: extract ->
-    reconcile -> advance checkpoint -> bump Phase 3 counters -> commit."""
+    """One cycle for one profile. LLM extraction runs outside the profile lock;
+    reconcile + checkpoint advance hold the lock only per batch (R3-P2)."""
     stats = CycleStats()
+    lock_key = _profile_lock_key(profile_id)
 
-    got_lock = await conn.fetchval("SELECT pg_try_advisory_lock($1)", _profile_lock_key(profile_id))
-    if not got_lock:
-        return {"skipped": "locked"}
-    try:
+    async with conn.transaction():
         await set_tenant(conn, profile_id)
-        # set_tenant uses a transaction-local GUC; outside a transaction it
-        # evaporates, so every statement below runs inside explicit
-        # transactions with the tenant re-set.
-        async with conn.transaction():
-            await set_tenant(conn, profile_id)
-            since_ts, since_id = await _load_checkpoint(conn, profile_id)
-            turns = await _fetch_new_turns(conn, profile_id, since_ts, since_id)
-            recent = await _recent_records(conn, profile_id)
+        since_ts, since_id = await _load_checkpoint(conn, profile_id)
+        turns = await _fetch_new_turns(conn, profile_id, since_ts, since_id)
+        recent = await _recent_records(conn, profile_id)
 
-        for i in range(0, min(len(turns), TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE), TURN_BATCH_SIZE):
-            batch = turns[i:i + TURN_BATCH_SIZE]
+    for i in range(0, min(len(turns), TURN_BATCH_SIZE * MAX_BATCHES_PER_CYCLE), TURN_BATCH_SIZE):
+        batch = turns[i:i + TURN_BATCH_SIZE]
+        try:
+            records = extract_records(llm, batch, recent)
+        except LlmError as exc:
+            logger.warning("extraction failed, batch deferred: %s", exc)
+            stats.errors += 1
+            break
+
+        got_lock = await conn.fetchval("SELECT pg_try_advisory_lock($1)", lock_key)
+        if not got_lock:
+            logger.info("profile %s locked; stopping cycle after %d turns", profile_id, stats.turns)
+            break
+        batch_deferred = False
+        try:
             try:
-                records = extract_records(llm, batch, recent)
-            except LlmError as exc:
-                logger.warning("extraction failed, batch deferred: %s", exc)
-                stats.errors += 1
-                break  # do not advance the checkpoint past this batch
-            async with conn.transaction():
-                await set_tenant(conn, profile_id)
-                batch_deferred = False
-                batch_written = 0
-                for rec in records:
-                    action = await reconcile_record(conn, llm, embedder, profile_id, rec)
-                    if action == "deferred":
-                        stats.actions["deferred"] += 1
-                        stats.errors += 1
-                        batch_deferred = True
-                        break
-                    stats.actions[action] += 1
-                    if action in ("stored", "updated", "merged"):
-                        batch_written += 1
-                if batch_deferred:
-                    break
-                last_turn = max(batch, key=lambda t: (t.created_at, uuid.UUID(t.assistant_msg_id)))
-                await conn.execute(
-                    """
-                    UPDATE consolidation_state SET
-                        last_message_created_at = $1,
-                        last_message_id = $2,
-                        records_since_topic_update = records_since_topic_update + $3,
-                        records_since_profile_update = records_since_profile_update + $3,
-                        updated_at = NOW()
-                    WHERE profile_id = $4
-                    """,
-                    last_turn.created_at,
-                    uuid.UUID(last_turn.assistant_msg_id),
-                    batch_written,
-                    profile_id,
-                )
-            stats.turns += len(batch)
-            stats.extracted += len(records)
-            recent = (recent + [r["text"] for r in records])[-RECENT_RECORDS_FOR_CONTEXT:]
+                async with conn.transaction():
+                    await set_tenant(conn, profile_id)
+                    batch_written = 0
+                    for rec in records:
+                        action = await reconcile_record(conn, llm, embedder, profile_id, rec)
+                        if action == "deferred":
+                            stats.actions["deferred"] += 1
+                            stats.errors += 1
+                            raise _BatchDeferred()
+                        stats.actions[action] += 1
+                        if action in ("stored", "updated", "merged"):
+                            batch_written += 1
+                    last_turn = max(batch, key=lambda t: (t.created_at, uuid.UUID(t.assistant_msg_id)))
+                    await conn.execute(
+                        """
+                        UPDATE consolidation_state SET
+                            last_message_created_at = $1,
+                            last_message_id = $2,
+                            records_since_topic_update = records_since_topic_update + $3,
+                            records_since_profile_update = records_since_profile_update + $3,
+                            updated_at = NOW()
+                        WHERE profile_id = $4
+                        """,
+                        last_turn.created_at,
+                        uuid.UUID(last_turn.assistant_msg_id),
+                        batch_written,
+                        profile_id,
+                    )
+            except _BatchDeferred:
+                batch_deferred = True
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock($1)", lock_key)
 
-        await _maybe_update_upper_layers(conn, llm, profile_id)
-    finally:
-        await conn.execute("SELECT pg_advisory_unlock($1)", _profile_lock_key(profile_id))
+        if batch_deferred:
+            break
+
+        stats.turns += len(batch)
+        stats.extracted += len(records)
+        recent = (recent + [r["text"] for r in records])[-RECENT_RECORDS_FOR_CONTEXT:]
+
+    got_lock = await conn.fetchval("SELECT pg_try_advisory_lock($1)", lock_key)
+    if got_lock:
+        try:
+            await set_tenant(conn, profile_id)
+            await _maybe_update_upper_layers(conn, llm, profile_id)
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock($1)", lock_key)
 
     return {"turns": stats.turns, "extracted": stats.extracted, **stats.actions, "errors": stats.errors}
 
