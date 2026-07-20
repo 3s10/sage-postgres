@@ -1292,7 +1292,7 @@ async def get_messages(
     async with db_transaction(profile_id) as conn:
         # Verify conversation exists and belongs to tenant
         conv = await conn.fetchrow(
-            "SELECT id FROM conversations WHERE id = $1", cid
+            "SELECT id FROM conversations WHERE id = $1 AND profile_id = $2", cid, profile_id
         )
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
