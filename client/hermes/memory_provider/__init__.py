@@ -235,6 +235,11 @@ class SagePostgresMemoryProvider(MemoryProvider):
             self._profile_doc = (data.get("profile_doc") or "").strip()
             self._profile_doc_fetched_at = time.monotonic()
         except Exception as exc:
+            # R-R5: memory outages must be observable, but warn only once per
+            # session — this runs every turn and would otherwise spam the log.
+            if not self._prefetch_failure_logged:
+                logger.warning("SAGE prefetch failed (profile doc unavailable): %s", exc)
+                self._prefetch_failure_logged = True
             logger.debug("SAGE profile doc fetch failed: %s", exc)
         return self._profile_doc
 
