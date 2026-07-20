@@ -117,7 +117,8 @@ def test_tool_http_failure_returns_error_json(provider_mod, provider, monkeypatc
 
     monkeypatch.setattr(provider_mod, "_request", boom)
     out = json.loads(provider.handle_tool_call("sage_list_topics", {}))
-    assert "error" in out
+    assert out["error"] == "memory tool failed"
+    assert "network" not in out["error"]
 
 
 def test_unknown_tool(provider_mod, provider):
