@@ -9,7 +9,9 @@ from sage_llm import LlmError, chat_json
 
 @pytest.fixture(autouse=True)
 def llm_env(monkeypatch):
-    monkeypatch.setenv("SAGE_LLM_URL", "http://test/v1/chat/completions")
+    # Literal loopback IP: passes the R-S5 local-endpoint guard without DNS
+    # (a bare hostname like "test" would trigger a slow, failing getaddrinfo).
+    monkeypatch.setenv("SAGE_LLM_URL", "http://127.0.0.1:9/v1/chat/completions")
     monkeypatch.setenv("SAGE_LLM_MODEL", "test-model")
 
 
