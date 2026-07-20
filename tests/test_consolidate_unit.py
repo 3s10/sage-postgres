@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
+import pytest
+
 os.environ.setdefault("SAGE_DSN", "postgresql://sage_app@localhost/sage")
 
 from sage_consolidate import Turn, _pair_turns, extract_records  # noqa: E402
