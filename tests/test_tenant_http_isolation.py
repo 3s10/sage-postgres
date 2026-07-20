@@ -109,6 +109,22 @@ def test_cross_tenant_conversation_message_blocked(client, tenant_pair):
     assert blocked.status_code == 404
 
 
+def test_cross_tenant_get_messages_blocked(client, tenant_pair):
+    conv = client.post(
+        "/api/v1/conversations",
+        headers=_auth(tenant_pair["a"]["key"]),
+        json={"title": "private", "source": "test"},
+    )
+    assert conv.status_code == 200
+    conv_id = conv.json()["conversation_id"]
+
+    blocked = client.get(
+        f"/api/v1/conversations/{conv_id}/messages",
+        headers=_auth(tenant_pair["b"]["key"]),
+    )
+    assert blocked.status_code == 404
+
+
 @pytest.mark.skipif(DSN is None, reason="requires live DB")
 def test_metadata_pii_rejected_on_store(client, tenant_pair):
     response = client.post(

@@ -212,3 +212,44 @@ Post-remediation audit found **fresh-install grant gaps** and **medium robustnes
 | S-H1, S-H2 | Auth IP + worker list | Round 1 | **Fixed** |
 
 **Round 2 sign-off:** merge PRs #23–#26 minimum before multi-tenant hosting; #27–#31 before worker quality gate.
+
+---
+
+## Round 3 — R3-S3: `api_key_hash` crosses app boundary (accepted risk)
+
+**Date:** 2026-07-20 @ `fd14363`  
+**Severity:** Low (single-tenant) · Medium (multi-tenant hosting)  
+**Component:** `src/sage_auth.py::verify_bearer_token`
+
+### Description
+
+`verify_api_key()` returns `api_key_hash` to Python; Argon2 verification runs in the app process. A memory dump after auth may contain the hash for the matched prefix.
+
+### Impact
+
+Offline cracking if DB **and** process memory are compromised together. Does not bypass RLS or grant cross-tenant access.
+
+### Accepted for now (ponytail ceiling)
+
+Documented in code (`ponytail:` comment in `sage_auth.py`). Single-tenant Tristen deployment accepts this tradeoff.
+
+### Upgrade path (when multi-tenant)
+
+1. **`pg_argon2`** extension — verify inside Postgres; app never receives hash bytes.
+2. **Sidecar auth service** — dedicated process with minimal attack surface; MCP server receives only `profile_id` JWT.
+3. **Short-lived tokens** — mint session tokens after one-time Argon2 verify; reduce hash lifetime in app memory.
+
+### Definition of fixed (future PR)
+
+- [ ] `verify_bearer_token` returns `profile_id` without fetching `api_key_hash` into Python
+- [ ] Existing auth tests pass (timing-safe miss path preserved)
+- [ ] `SELECT api_key_hash` still denied for `sage_app`
+
+### Verify current state
+
+```bash
+grep "api_key_hash" src/sage_auth.py
+psql "$SAGE_DSN" -c "SELECT api_key_hash FROM profiles LIMIT 0"  # must fail for sage_app
+```
+
+**This PR:** documentation only — no code change until upgrade path is chosen.

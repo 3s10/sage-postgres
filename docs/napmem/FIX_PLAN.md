@@ -330,3 +330,15 @@ pytest tests/test_phase0_harness.py tests/test_hybrid_search.py tests/test_conso
 ```
 
 **Pass criteria (unchanged from PRD):** hit@5 ≥ baseline + 15% relative; empty-correct ≥ 90%; prefetch p95 within ±10%; worker checkpoint test green; ≤2 tool calls/turn when tier=full.
+
+---
+
+## Round 3 (2026-07-20 @ `fd14363`)
+
+Post-Round 2 adversarial review. **15 fix PRs + doc pack #48:**
+
+- [`FIX_PLAN_R3.md`](FIX_PLAN_R3.md)
+- [`JUNIOR_DEV_FULL_GUIDE_R3.md`](JUNIOR_DEV_FULL_GUIDE_R3.md)
+- [`ADVERSARIAL_REVIEW_R3.md`](ADVERSARIAL_REVIEW_R3.md)
+
+PRs [#33](https://github.com/3s10/sage-postgres/pull/33)–[#48](https://github.com/3s10/sage-postgres/pull/48).

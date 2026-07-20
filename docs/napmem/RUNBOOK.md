@@ -155,6 +155,35 @@ growth → 0, storage growth rate down ≥30%.
 
 ---
 
+## Security ops — API key storage (R3-S4)
+
+**Risk:** `~/.hermes/sage.env` holds `SAGE_API_KEY` in plaintext (mode 600). Any process
+running as the user, or backup tooling with read access, gets full profile memory R/W.
+
+**Minimum mitigations today:**
+
+1. `chmod 600 ~/.hermes/sage.env` (install scripts enforce this).
+2. Do not commit or sync `sage.env` to cloud drives.
+3. Separate API keys per agent profile (already the model).
+
+**Future hardening (not implemented):**
+
+- OS keychain / Credential Manager integration in the provider install path.
+- Short-lived tokens minted by a bootstrap step (requires server-side token endpoint).
+
+**Verify:**
+
+```bash
+# Linux agent host
+stat -c '%a %n' ~/.hermes/sage.env   # expect 600
+grep SAGE_API_KEY ~/.hermes/sage.env # must exist for provider to work
+```
+
+**Definition of fixed (future code PR):** provider reads key from keychain env var
+`SAGE_API_KEY_REF` instead of file; file-based path deprecated with migration note.
+
+---
+
 ## Quick reference: all flags & env
 
 | Var | Where | Default | Meaning |
@@ -164,4 +193,5 @@ growth → 0, storage growth rate down ≥30%.
 | `SAGE_LEGACY_TURN_FACTS` | agent `sage.env` | on | dual-write turn blobs (off in 2c) |
 | `SAGE_TOOL_TIER` | agent `sage.env` | off | `full` = expose the 4 memory tools |
 | `SAGE_LLM_URL` / `SAGE_LLM_MODEL` | host `.env` | — | worker's Lemonade endpoint |
+| `SAGE_LLM_ALLOW_REMOTE` | host `.env` | unset | `1` disables local-only LLM guard (**logs WARNING once**) |
 | `SAGE_CONSOLIDATE_INTERVAL` | worker env | 300 | loop seconds; `--once` for cron/timer |
