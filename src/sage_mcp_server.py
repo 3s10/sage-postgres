@@ -637,14 +637,21 @@ async def check_rate_limit(profile_id: str) -> None:
     await _check_limit(f"pid:{profile_id}", SAGE_RATE_LIMIT_RPM, detail="Rate limit exceeded")
 
 
+def _trusted_proxy_hosts() -> frozenset[str]:
+    """Hosts allowed to supply X-Forwarded-For (default: local nginx only)."""
+    raw = os.getenv("SAGE_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
 def _client_ip(request: Request) -> str:
-    """Client IP for auth-failure throttling. Honours proxy headers on loopback."""
-    if request.client and request.client.host not in ("127.0.0.1", "::1"):
-        return request.client.host
+    """Client IP for auth-failure throttling. Honours proxy headers only from trusted proxies."""
+    peer = request.client.host if request.client else ""
+    if peer and peer not in _trusted_proxy_hosts():
+        return peer
     forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
     if forwarded:
         return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    return peer or "unknown"
 
 
 async def check_auth_failures(request: Request) -> None:
