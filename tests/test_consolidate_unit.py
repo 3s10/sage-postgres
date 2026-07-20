@@ -143,3 +143,9 @@ async def test_reconcile_returns_deferred_when_llm_fails(monkeypatch):
         {"type": "fact", "text": "new fact", "source_message_ids": ["u1"]},
     )
     assert action == "deferred"
+
+
+def test_batch_deferred_is_rollback_signal():
+    from sage_consolidate import _BatchDeferred
+
+    assert issubclass(_BatchDeferred, Exception)

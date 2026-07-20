@@ -38,6 +38,11 @@ from sage_llm import LlmError, chat_json
 
 logger = logging.getLogger("sage_consolidate")
 
+
+class _BatchDeferred(Exception):
+    """Rollback the current reconcile batch without advancing the checkpoint."""
+
+
 TURN_BATCH_SIZE = 5            # paper's steady-state flush size
 RECENT_RECORDS_FOR_CONTEXT = 10
 SIMILAR_TOP_K = 5              # reconciliation candidate pool
@@ -594,38 +599,40 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
                 logger.warning("extraction failed, batch deferred: %s", exc)
                 stats.errors += 1
                 break  # do not advance the checkpoint past this batch
-            async with conn.transaction():
-                await set_tenant(conn, profile_id)
-                batch_deferred = False
-                batch_written = 0
-                for rec in records:
-                    action = await reconcile_record(conn, llm, embedder, profile_id, rec)
-                    if action == "deferred":
-                        stats.actions["deferred"] += 1
-                        stats.errors += 1
-                        batch_deferred = True
-                        break
-                    stats.actions[action] += 1
-                    if action in ("stored", "updated", "merged"):
-                        batch_written += 1
-                if batch_deferred:
-                    break
-                last_turn = max(batch, key=lambda t: (t.created_at, uuid.UUID(t.assistant_msg_id)))
-                await conn.execute(
-                    """
-                    UPDATE consolidation_state SET
-                        last_message_created_at = $1,
-                        last_message_id = $2,
-                        records_since_topic_update = records_since_topic_update + $3,
-                        records_since_profile_update = records_since_profile_update + $3,
-                        updated_at = NOW()
-                    WHERE profile_id = $4
-                    """,
-                    last_turn.created_at,
-                    uuid.UUID(last_turn.assistant_msg_id),
-                    batch_written,
-                    profile_id,
-                )
+            batch_deferred = False
+            try:
+                async with conn.transaction():
+                    await set_tenant(conn, profile_id)
+                    batch_written = 0
+                    for rec in records:
+                        action = await reconcile_record(conn, llm, embedder, profile_id, rec)
+                        if action == "deferred":
+                            stats.actions["deferred"] += 1
+                            stats.errors += 1
+                            raise _BatchDeferred()
+                        stats.actions[action] += 1
+                        if action in ("stored", "updated", "merged"):
+                            batch_written += 1
+                    last_turn = max(batch, key=lambda t: (t.created_at, uuid.UUID(t.assistant_msg_id)))
+                    await conn.execute(
+                        """
+                        UPDATE consolidation_state SET
+                            last_message_created_at = $1,
+                            last_message_id = $2,
+                            records_since_topic_update = records_since_topic_update + $3,
+                            records_since_profile_update = records_since_profile_update + $3,
+                            updated_at = NOW()
+                        WHERE profile_id = $4
+                        """,
+                        last_turn.created_at,
+                        uuid.UUID(last_turn.assistant_msg_id),
+                        batch_written,
+                        profile_id,
+                    )
+            except _BatchDeferred:
+                batch_deferred = True
+            if batch_deferred:
+                break
             stats.turns += len(batch)
             stats.extracted += len(records)
             recent = (recent + [r["text"] for r in records])[-RECENT_RECORDS_FOR_CONTEXT:]
