@@ -143,3 +143,63 @@ async def test_reconcile_returns_deferred_when_llm_fails(monkeypatch):
         {"type": "fact", "text": "new fact", "source_message_ids": ["u1"]},
     )
     assert action == "deferred"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_malformed_update_skips_not_stores(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from sage_consolidate import reconcile_record
+
+    store_calls: list[int] = []
+
+    async def fake_store(*_args, **_kwargs):
+        store_calls.append(1)
+        return "new-id"
+
+    async def fake_similar(*_args, **_kwargs):
+        return [{"id": "old-id", "similarity": 0.9, "text": "existing", "source_message_ids": []}]
+
+    monkeypatch.setattr("sage_consolidate._store_record", fake_store)
+    monkeypatch.setattr("sage_consolidate._similar_active", fake_similar)
+
+    llm = lambda s, u: {"action": "update"}
+    embedder = MagicMock()
+    embedder.generate.return_value = [0.1] * 384
+
+    action = await reconcile_record(
+        MagicMock(), llm, embedder, "profile-id",
+        {"type": "fact", "text": "new fact", "source_message_ids": ["u1"]},
+    )
+    assert action == "skipped"
+    assert store_calls == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_unknown_action_skips_not_stores(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from sage_consolidate import reconcile_record
+
+    store_calls: list[int] = []
+
+    async def fake_store(*_args, **_kwargs):
+        store_calls.append(1)
+        return "new-id"
+
+    async def fake_similar(*_args, **_kwargs):
+        return [{"id": "old-id", "similarity": 0.9, "text": "existing", "source_message_ids": []}]
+
+    monkeypatch.setattr("sage_consolidate._store_record", fake_store)
+    monkeypatch.setattr("sage_consolidate._similar_active", fake_similar)
+
+    llm = lambda s, u: {"action": "destroy"}
+    embedder = MagicMock()
+    embedder.generate.return_value = [0.1] * 384
+
+    action = await reconcile_record(
+        MagicMock(), llm, embedder, "profile-id",
+        {"type": "fact", "text": "new fact", "source_message_ids": ["u1"]},
+    )
+    assert action == "skipped"
+    assert store_calls == []
