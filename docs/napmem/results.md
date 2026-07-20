@@ -111,3 +111,13 @@ Full write-up: [`ADVERSARIAL_REVIEW_R2.md`](ADVERSARIAL_REVIEW_R2.md), remediati
 **Junior dev handoff:** [`JUNIOR_DEV_FULL_GUIDE_R2.md`](JUNIOR_DEV_FULL_GUIDE_R2.md)
 
 **Production note:** After #23 merges, run `psql $SAGE_SCHEMA_DSN -f schema/14_napmem_grants.sql` on the live host.
+
+---
+
+## Round 2 remediation complete — 2026-07-20 (through `5f79917`)
+
+All 10 R2 PRs merged in priority order (#23 → #24 → #25 → #26 → #27 → #29 → #28 → #31 → #30 → #32) and deployed. Three branch defects found and fixed during the train: missing `pytest` import (#29's branch), R-R5 warning not covering the profile-doc path (#31's branch), R-S5 guard breaking the LLM test fixture via DNS (#26's branch — fixture now uses a literal loopback IP). One deploy gap closed: `14_napmem_grants.sql` added to `deploy_sage_host.sh` (`8a57c67`).
+
+**Deployment verified on the SAGE host:** migrations 09–14 applied (deploy script run twice per its self-update banner); `sage_app` can read `consolidation_state` but `api_key_hash` stays permission-denied; both agents reinstalled with the merged provider; gateway restarted.
+
+**Documentation standard (`5f79917`):** every module/class/function in `src/`, `client/`, and `scripts/` now carries a docstring (purpose + invariants + design rationale); test modules documented, test functions exempt by naming convention. Enforced by the new `scripts/lint_docstrings.py` (0 gaps at commit). CI green.
