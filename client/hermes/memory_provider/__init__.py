@@ -165,6 +165,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         # where time.monotonic() itself is < PROFILE_DOC_TTL_S (caught by CI).
         self._profile_doc_fetched_at: float | None = None
         self._tool_calls_this_turn: int = 0
+        self._prefetch_failure_logged: bool = False
         self._tool_handlers = {
             "sage_search_memory": self._tool_search_memory,
             "sage_get_messages": self._tool_get_messages,
@@ -201,6 +202,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         self._agent_id = self._cfg.get("SAGE_AGENT_ID", "hermes")
         if session_id != self._session_id:
             self._conversation_id = None
+            self._prefetch_failure_logged = False
         self._session_id = session_id or ""
         logger.info("SAGE Postgres memory provider initialized (session %s)", session_id)
 
@@ -233,6 +235,11 @@ class SagePostgresMemoryProvider(MemoryProvider):
             self._profile_doc = (data.get("profile_doc") or "").strip()
             self._profile_doc_fetched_at = time.monotonic()
         except Exception as exc:
+            # R-R5: memory outages must be observable, but warn only once per
+            # session — this runs every turn and would otherwise spam the log.
+            if not self._prefetch_failure_logged:
+                logger.warning("SAGE prefetch failed (profile doc unavailable): %s", exc)
+                self._prefetch_failure_logged = True
             logger.debug("SAGE profile doc fetch failed: %s", exc)
         return self._profile_doc
 
@@ -292,6 +299,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
 
             return "\n\n".join(parts)
         except Exception as exc:
+            if not self._prefetch_failure_logged:
+                logger.warning("SAGE prefetch failed (memory context unavailable): %s", exc)
+                self._prefetch_failure_logged = True
             logger.debug("SAGE prefetch failed: %s", exc)
             return ""
 
