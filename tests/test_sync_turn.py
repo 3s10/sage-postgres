@@ -61,6 +61,18 @@ def test_legacy_off_stops_blob_writes(provider_mod, provider, monkeypatch):
     assert any(c["path"].endswith("/messages") for c in calls)
 
 
+def test_legacy_on_logs_warning_once(provider_mod, provider, monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    calls = _capture(provider_mod, monkeypatch)
+    provider.sync_turn("a", "b")
+    provider.sync_turn("c", "d")
+    warnings = [r for r in caplog.records if "SAGE_LEGACY_TURN_FACTS=on" in r.message]
+    assert len(warnings) == 1
+    assert calls[-1]["path"] == "/api/v1/memory/store"
+
+
 def test_episodic_failure_logs_warning_once(provider_mod, provider, monkeypatch, caplog):
     import logging
 
