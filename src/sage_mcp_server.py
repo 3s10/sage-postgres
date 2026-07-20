@@ -376,6 +376,44 @@ def _validate_search_embedding(embedding: list[float]) -> None:
         )
 
 
+EMBED_VERIFY_MIN_COSINE = 0.85
+_store_embedder = None
+
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    """Cosine similarity for normalized or unnormalized 384-d vectors."""
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+def _get_store_embedder():
+    """Lazy-load MiniLM for optional store-path verification (R3-S2)."""
+    global _store_embedder
+    if _store_embedder is None:
+        from hermes_ingest import EmbeddingGenerator  # ponytail: heavy dep; opt-in only
+
+        _store_embedder = EmbeddingGenerator()
+    return _store_embedder
+
+
+def _resolve_store_embedding(text: str, client_embedding: list[float]) -> list[float]:
+    """Return embedding to persist. Optional server re-embed or verify."""
+    if os.getenv("SAGE_REEMBED_ON_STORE", "off").strip().lower() == "on":
+        return _get_store_embedder().generate(text)
+    if os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "off").strip().lower() == "on":
+        server_embedding = _get_store_embedder().generate(text)
+        if _cosine_similarity(client_embedding, server_embedding) < EMBED_VERIFY_MIN_COSINE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="embedding does not match text",
+            )
+    return client_embedding
+
+
 async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
     """Raise hnsw.ef_search for this transaction so recall holds when top_k
     approaches or exceeds the pgvector default (40). Transaction-local so it
@@ -956,6 +994,7 @@ async def memory_store(request: Request, req: StoreRequest):
     metadata = guard_sensitive_json(req.metadata, field="metadata")
     text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
     fact_id = uuid.uuid4()
+    store_embedding = _resolve_store_embedding(text, req.embedding)
 
     async with db_transaction(profile_id) as conn:
         # Upsert fact with dedup via text_hash
@@ -994,7 +1033,7 @@ async def memory_store(request: Request, req: StoreRequest):
                 model_version = EXCLUDED.model_version,
                 updated_at = NOW()
             """,
-            actual_fact_id, profile_id, req.embedding, EMBEDDING_MODEL,
+            actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
         )
 
     return {"fact_id": str(actual_fact_id)}
@@ -1011,13 +1050,14 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
     await check_rate_limit(profile_id)
 
     results = []
-    async with db_transaction(profile_id) as conn:
-        for fact_req in req.facts:
-            text = guard_sensitive_text(fact_req.text, field="text")
-            metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
-            text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
-            fact_id = uuid.uuid4()
+    for fact_req in req.facts:
+        text = guard_sensitive_text(fact_req.text, field="text")
+        metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
+        text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
+        fact_id = uuid.uuid4()
+        store_embedding = _resolve_store_embedding(text, fact_req.embedding)
 
+        async with db_transaction(profile_id) as conn:
             await conn.execute(
                 """
                 INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
@@ -1051,10 +1091,10 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                     model_version = EXCLUDED.model_version,
                     updated_at = NOW()
                 """,
-                actual_fact_id, profile_id, fact_req.embedding, EMBEDDING_MODEL,
+                actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
             )
 
-            results.append({"fact_id": str(actual_fact_id), "status": "stored"})
+        results.append({"fact_id": str(actual_fact_id), "status": "stored"})
 
     return {"stored": len(results), "facts": results}
 
