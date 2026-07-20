@@ -182,6 +182,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         self._profile_doc_fetched_at: float | None = None
         self._tool_calls_this_turn: int = 0
         self._prefetch_failure_logged: bool = False
+        self._legacy_turn_warning_logged: bool = False
         self._tool_handlers = {
             "sage_search_memory": self._tool_search_memory,
             "sage_get_messages": self._tool_get_messages,
@@ -227,6 +228,7 @@ class SagePostgresMemoryProvider(MemoryProvider):
         if session_id != self._session_id:
             self._conversation_id = None
             self._prefetch_failure_logged = False
+            self._legacy_turn_warning_logged = False
         self._session_id = session_id or ""
         logger.info("SAGE Postgres memory provider initialized (session %s)", session_id)
 
@@ -391,6 +393,11 @@ class SagePostgresMemoryProvider(MemoryProvider):
         # SAGE_LEGACY_TURN_FACTS=off in sage.env.
         if self._cfg.get("SAGE_LEGACY_TURN_FACTS", "on").lower() == "off":
             return
+        if not self._legacy_turn_warning_logged:
+            logger.warning(
+                "SAGE_LEGACY_TURN_FACTS=on: dual-writing turn blobs (retrieval noise until Phase 2c; set off after extraction spike)"
+            )
+            self._legacy_turn_warning_logged = True
         try:
             text = f"User: {user_content}\nAssistant: {assistant_content}"
             embedding = self._embed(text)
