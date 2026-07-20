@@ -56,14 +56,16 @@ def test_profile_doc_ttl_cached(provider_mod, provider, monkeypatch):
     assert len(doc_calls) == 1  # second prefetch served from cache
 
 
-def test_profile_doc_failure_degrades_silently(provider_mod, provider, monkeypatch):
+def test_profile_doc_failure_degrades_silently(provider_mod, provider, monkeypatch, caplog):
     def fake_request(cfg, method, path, body=None):
         if path == "/api/v1/profile/doc":
             raise OSError("down")
         return {"facts": [], "messages": []}
 
     monkeypatch.setattr(provider_mod, "_request", fake_request)
-    assert provider.prefetch("q") == ""  # no doc, no facts, no messages — empty
+    with caplog.at_level("WARNING"):
+        assert provider.prefetch("q") == ""
+    assert any("prefetch failed" in r.message for r in caplog.records)
 
 
 # ── Phase 4: gated tools ────────────────────────────────────────────────────
@@ -117,7 +119,8 @@ def test_tool_http_failure_returns_error_json(provider_mod, provider, monkeypatc
 
     monkeypatch.setattr(provider_mod, "_request", boom)
     out = json.loads(provider.handle_tool_call("sage_list_topics", {}))
-    assert "error" in out
+    assert out["error"] == "memory tool failed"
+    assert "network" not in out["error"]
 
 
 def test_unknown_tool(provider_mod, provider):

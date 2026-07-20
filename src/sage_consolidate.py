@@ -87,7 +87,9 @@ class Turn:
 class CycleStats:
     turns: int = 0
     extracted: int = 0
-    actions: dict = field(default_factory=lambda: {"stored": 0, "skipped": 0, "updated": 0, "merged": 0})
+    actions: dict = field(default_factory=lambda: {
+        "stored": 0, "skipped": 0, "updated": 0, "merged": 0, "deferred": 0,
+    })
     errors: int = 0
 
 
@@ -290,8 +292,8 @@ async def reconcile_record(conn, llm, embedder, profile_id: str, record: dict) -
             f'New record ({record["type"]}): {record["text"]}\n\nExisting candidates:\n{cand_lines}',
         )
     except LlmError as exc:
-        logger.warning("reconcile LLM failed (%s); defaulting to store", exc)
-        verdict = {"action": "store"}
+        logger.warning("reconcile LLM failed (%s); deferring batch", exc)
+        return "deferred"
 
     action = verdict.get("action") if isinstance(verdict, dict) else None
     target = next((c for c in candidates if c["id"] == str(verdict.get("target_id", ""))), None) \
@@ -575,10 +577,20 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
                 break  # do not advance the checkpoint past this batch
             async with conn.transaction():
                 await set_tenant(conn, profile_id)
+                batch_deferred = False
+                batch_written = 0
                 for rec in records:
                     action = await reconcile_record(conn, llm, embedder, profile_id, rec)
+                    if action == "deferred":
+                        stats.actions["deferred"] += 1
+                        stats.errors += 1
+                        batch_deferred = True
+                        break
                     stats.actions[action] += 1
-                new_facts = stats.actions["stored"] + stats.actions["updated"] + stats.actions["merged"]
+                    if action in ("stored", "updated", "merged"):
+                        batch_written += 1
+                if batch_deferred:
+                    break
                 last_turn = max(batch, key=lambda t: (t.created_at, uuid.UUID(t.assistant_msg_id)))
                 await conn.execute(
                     """
@@ -592,7 +604,7 @@ async def consolidate_profile_once(conn, profile_id: str, llm, embedder) -> dict
                     """,
                     last_turn.created_at,
                     uuid.UUID(last_turn.assistant_msg_id),
-                    len(records),
+                    batch_written,
                     profile_id,
                 )
             stats.turns += len(batch)
