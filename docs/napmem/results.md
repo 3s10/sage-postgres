@@ -144,4 +144,18 @@ Full write-up: [`ADVERSARIAL_REVIEW_R3.md`](ADVERSARIAL_REVIEW_R3.md), remediati
 
 All 16 R3 PRs merged in order (#33 → #48). Merge-train conflicts resolved on #34 (consolidate tests), #43 (client warning flags), #44 (lock scope + `_BatchDeferred`), #45 (SECURITY_REVIEW sections), #46 (chunked batch_store + embedding guard).
 
-**Deploy next:** restart `sage-mcp.service`; reinstall client provider on agent hosts (PRs #35, #37, #43 touch `client/hermes/memory_provider`). Optional: `SAGE_VERIFY_STORE_EMBEDDINGS=on` on SAGE host.
+**Deploy next:** run `bash scripts/deploy_sage_host.sh` on SAGE host (includes `verify_r3_deploy.sh`); reinstall client provider on agent hosts.
+
+---
+
+## Post-R3 hardening — 2026-07-21
+
+Closes remaining **code-fixable** R3 ceiling items without new PR train:
+
+| Change | Closes |
+|---|---|
+| `SAGE_VERIFY_STORE_EMBEDDINGS` default **on** when `SAGE_ENV=production` | R3-S2 (no manual `.env` line required) |
+| `/memory/context` returns `content_trust: {facts,messages: stored_untrusted}` | R3-S1 server-side contract |
+| `scripts/verify_r3_deploy.sh` wired into deploy | deploy verification |
+
+**Still human/ops:** Step 3 extraction spike → worker → Phase 2c/5. **Still deferred:** R3-S3 (pg_argon2), R3-S4 (keychain), R3-P3 (Redis rate limits).

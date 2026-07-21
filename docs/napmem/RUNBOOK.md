@@ -4,20 +4,19 @@ Everything built through Phase 4 is code-complete, tested (93 passing), and push
 This runbook is the ordered checklist for turning the remaining pieces ON.
 Each step says where it runs, what it does, how to verify, and how to roll back.
 
-**State as of 2026-07-19 (commit `bc3c2d5`; adversarial review in `ADVERSARIAL_REVIEW.md`):**
+**State as of 2026-07-21 (commit `3144878` + post-R3 hardening; Round 3 merged #33–#48):**
 
 | Piece | Code | Deployed | Active |
 |---|---|---|---|
 | Phase 1 (hybrid search, budgeted prefetch, floor 0.30) | ✅ | ✅ both agents + server | ✅ |
-| Phase 2a (episodic dual-write) | ✅ | ✅ both agents (Linux gateway restarted; Windows picks up next session) | ✅ dual-write on |
+| Phase 2a (episodic dual-write) | ✅ | ✅ both agents | ✅ dual-write on |
+| Round 3 server fixes (R3-R/S/P) | ✅ | **run deploy** | pending restart |
 | Phase 2b (worker) | ✅ | code on host | ❌ **gated on Step 3 spike** |
 | Phase 2c (retire blobs) | ✅ (flags) | ✅ | ❌ off (Step 5) |
 | Phase 3 (tracks + profile doc) | ✅ | ✅ server endpoints + migrations 10/11 live | ❌ worker-driven (follows Step 4) |
 | Phase 4 (tools) | ✅ | ✅ in both agents' provider | ❌ `SAGE_TOOL_TIER=off` (Step 7) |
 
-**→ Resume at Step 3 (extraction spike).** Steps 1–2 were completed 2026-07-19.
-Let dual-write accumulate a day or two of real episodic turns first — the spike
-scores better on live messages than on reconstructed legacy blobs.
+**→ Resume at Step 3 (extraction spike).** Re-deploy server + reinstall agents after pulling post-R3 hardening.
 
 > **Blockers CLEARED 2026-07-19:** C1–C3 and all P1/security findings are merged
 > (PRs #14, #17, #19, #20, #21, #22 — see `JUNIOR_DEV_TASKS.md`) and deployed to
@@ -188,7 +187,8 @@ grep SAGE_API_KEY ~/.hermes/sage.env # must exist for provider to work
 
 | Var | Where | Default | Meaning |
 |---|---|---|---|
-| `SAGE_HYBRID_SEARCH` | server `.env` | on (since Phase 1) | FTS+vector RRF fusion |
+| `SAGE_VERIFY_STORE_EMBEDDINGS` | server `.env` | **on when `SAGE_ENV=production`** | reject client vectors that don't match server MiniLM (set `off` to disable) |
+| `SAGE_REEMBED_ON_STORE` | server `.env` | off | server re-embeds all stores (ignores client vector) |
 | `SAGE_EXCLUDE_LEGACY` | server `.env` | off | drop `agent_memory` from default search (2c) |
 | `SAGE_LEGACY_TURN_FACTS` | agent `sage.env` | on | dual-write turn blobs (off in 2c) |
 | `SAGE_TOOL_TIER` | agent `sage.env` | off | `full` = expose the 4 memory tools |

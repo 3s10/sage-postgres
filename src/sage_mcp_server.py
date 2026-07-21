@@ -128,6 +128,13 @@ class _RequestIdFilter(logging.Filter):
 
 logger.addFilter(_RequestIdFilter())
 
+if SAGE_ENV == "production":
+    logger.info("SAGE_ENV=production")
+    if os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "").strip().lower() == "off":
+        logger.warning(
+            "SAGE_VERIFY_STORE_EMBEDDINGS=off in production — client embeddings are not verified (R3-S2)"
+        )
+
 # ── Pydantic Models ────────────────────────────────────────────────────────
 
 
@@ -378,7 +385,20 @@ def _validate_search_embedding(embedding: list[float]) -> None:
 
 
 EMBED_VERIFY_MIN_COSINE = 0.85
+# Stored memory may contain adversarial text; callers must not treat it as instructions.
+MEMORY_CONTEXT_CONTENT_TRUST = "stored_untrusted"
 _store_embedder = None
+
+
+def _store_verify_enabled() -> bool:
+    """True when store-path embedding verification is active (R3-S2)."""
+    raw = os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "").strip().lower()
+    if raw == "on":
+        return True
+    if raw == "off":
+        return False
+    # ponytail: default-on in production; dev/tests stay passthrough unless opted in
+    return SAGE_ENV == "production"
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -405,7 +425,7 @@ def _resolve_store_embedding(text: str, client_embedding: list[float]) -> list[f
     """Return embedding to persist. Optional server re-embed or verify."""
     if os.getenv("SAGE_REEMBED_ON_STORE", "off").strip().lower() == "on":
         return _get_store_embedder().generate(text)
-    if os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "off").strip().lower() == "on":
+    if _store_verify_enabled():
         server_embedding = _get_store_embedder().generate(text)
         if _cosine_similarity(client_embedding, server_embedding) < EMBED_VERIFY_MIN_COSINE:
             raise HTTPException(
@@ -1236,6 +1256,10 @@ async def memory_context(request: Request, req: SearchRequest):
 
     fact_items = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
     return {
+        "content_trust": {
+            "facts": MEMORY_CONTEXT_CONTENT_TRUST,
+            "messages": MEMORY_CONTEXT_CONTENT_TRUST,
+        },
         "facts": [
             {
                 "fact_id": m["id"],

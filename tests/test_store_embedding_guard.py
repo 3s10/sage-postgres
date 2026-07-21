@@ -37,6 +37,21 @@ def test_resolve_store_embedding_rejects_mismatch(monkeypatch):
     assert exc.value.status_code == 400
 
 
+def test_store_verify_enabled_production_default(monkeypatch):
+    from sage_mcp_server import _store_verify_enabled
+
+    monkeypatch.delenv("SAGE_VERIFY_STORE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr("sage_mcp_server.SAGE_ENV", "production")
+    assert _store_verify_enabled() is True
+
+    monkeypatch.setenv("SAGE_VERIFY_STORE_EMBEDDINGS", "off")
+    assert _store_verify_enabled() is False
+
+    monkeypatch.setattr("sage_mcp_server.SAGE_ENV", "development")
+    monkeypatch.delenv("SAGE_VERIFY_STORE_EMBEDDINGS", raising=False)
+    assert _store_verify_enabled() is False
+
+
 def test_resolve_store_embedding_reembed(monkeypatch):
     from sage_mcp_server import _resolve_store_embedding
 

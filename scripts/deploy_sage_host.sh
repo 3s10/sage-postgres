@@ -42,6 +42,9 @@ main() {
     curl -sf http://127.0.0.1:8744/health
     echo
 
+    echo "== R3 deploy verification =="
+    bash scripts/verify_r3_deploy.sh
+
     echo "== deploy complete =="
 }
 
