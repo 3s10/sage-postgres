@@ -15,14 +15,22 @@ echo "== ready =="
 curl -sf "$BASE/ready" | head -c 200
 echo
 
+# Permission boundary checks must use the sage_app role DSN (SAGE_DSN), not
+# the migrator/superuser DSN (SAGE_SCHEMA_DSN) — a superuser can read
+# api_key_hash, which would make this check always FAIL. SAGE_SCHEMA_DSN is
+# only used to confirm the table exists.
 if [[ -n "${SAGE_SCHEMA_DSN:-}" ]]; then
     echo "== worker table grants (sage_app read, no api_key_hash) =="
     psql "$SAGE_SCHEMA_DSN" -v ON_ERROR_STOP=1 -q -c "SELECT 1 FROM consolidation_state LIMIT 1"
-    if psql "$SAGE_SCHEMA_DSN" -c "SELECT api_key_hash FROM profiles LIMIT 0" 2>/dev/null; then
-        echo "FAIL: sage_app can read api_key_hash" >&2
-        exit 1
+    if [[ -z "${SAGE_DSN:-}" ]]; then
+        echo "WARN: SAGE_DSN not set — cannot verify api_key_hash denial (needs sage_app role DSN)" >&2
+    else
+        if psql "$SAGE_DSN" -c "SELECT api_key_hash FROM profiles LIMIT 0" 2>/dev/null; then
+            echo "FAIL: sage_app can read api_key_hash" >&2
+            exit 1
+        fi
+        echo "api_key_hash correctly denied (sage_app role)"
     fi
-    echo "api_key_hash correctly denied"
 fi
 
 if [[ -n "${SAGE_VERIFY_API_KEY:-}" ]]; then
