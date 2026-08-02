@@ -10,6 +10,7 @@ Features:
 - Pydantic v2 validation with NaN/Inf guards
 - Structured logging and request tracing
 - In-memory per-profile rate limiting (nginx may add edge limits)
+- Layered, character-budgeted context assembly (profile/topics/facts/messages)
 
 Usage:
     uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
@@ -100,6 +101,30 @@ MAX_METADATA_SIZE = 65536  # bytes
 MAX_BATCH_SIZE = 100
 BATCH_STORE_CHUNK = 20  # max facts per transaction (R3-P4: shorter row locks)
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
+
+# ── /memory/context assembly (R7-C1) ───────────────────────────────────────
+# The pyramid, highest (most distilled) layer first. Assembly and budgeting
+# both walk this order, so the cheapest-to-refetch layer is squeezed first:
+#   profile  (L3) one always-injected user summary, worker-maintained
+#   topics   (L2) active topic-track summaries
+#   facts    (L1) retrieved typed records (vector or hybrid arm)
+#   messages (L0) raw episodic tail
+# Rationale for the order: messages are the only layer a caller can cheaply
+# re-fetch on demand (GET /conversations/{id}/messages), so they yield first
+# when the budget binds. Dropping the profile doc instead would silently
+# remove the one block the agent is guaranteed to need.
+CONTEXT_LAYERS = ("profile", "topics", "facts", "messages")
+# Default character ceiling for a single /memory/context response.
+# Sized at ~2x the bundled Hermes client's PREFETCH_TOTAL_BUDGET (4000) so the
+# server cap is a safety net, not a second, conflicting policy: the client
+# still does the fine-grained selection, the server guarantees no caller —
+# including ones nobody has written yet — can pull a multi-megabyte response.
+# Before R7-C1 this endpoint was uncapped: 20 messages x 1 MiB content limit
+# put the theoretical worst case near 20 MB.
+CONTEXT_DEFAULT_BUDGET_CHARS = 8000
+# Marker appended to a layer's text when it was cut mid-value. Only the
+# profile doc can be cut mid-value; list layers drop whole items.
+CONTEXT_TRUNCATION_MARKER = " …[truncated]"
 # Text-like only until async malware scanning exists (adversarial review H3).
 ALLOWED_ATTACHMENT_TYPES = frozenset({
     "text/plain",
@@ -158,6 +183,51 @@ class SearchRequest(BaseModel):
         """Reject NaN/inf embedding components (cosine distance undefined)."""
         if v is not None and not all(math.isfinite(x) for x in v):
             raise ValueError("embedding must not contain NaN or Inf")
+        return v
+
+
+class ContextRequest(SearchRequest):
+    """Layered context assembly request (R7-C1).
+
+    Extends SearchRequest with the three knobs /memory/context needs and
+    /memory/search does not: how much text the caller can afford, which
+    pyramid layers to assemble, and how many raw messages to tail.
+
+    Every field has a default, so a caller that posts a plain SearchRequest
+    body (the pre-R7-C1 contract) still gets a valid, now-budgeted response.
+    """
+
+    # 0 means "no cap" — an explicit opt-out for batch/offline callers that
+    # genuinely want everything. Any positive value is a hard character
+    # ceiling across all layers combined. See _assemble_layers for how the
+    # ceiling is divided.
+    budget_chars: Annotated[int, Field(default=CONTEXT_DEFAULT_BUDGET_CHARS, ge=0, le=200_000)]
+    # Which pyramid layers to return, e.g. ["profile", "facts"] for a caller
+    # that maintains its own message history. Order here is irrelevant;
+    # assembly always follows CONTEXT_LAYERS (L3 -> L0).
+    include_layers: Annotated[list[str], Field(
+        default_factory=lambda: list(CONTEXT_LAYERS), min_length=1, max_length=len(CONTEXT_LAYERS)
+    )]
+    # Raw-message tail length before budgeting. 20 was the hardcoded value
+    # prior to R7-C1 and stays the default so existing callers see no change
+    # in message count unless the budget bites.
+    recent_messages: Annotated[int, Field(default=20, ge=0, le=50)]
+
+    @field_validator("include_layers")
+    @classmethod
+    def _known_layers(cls, v: list[str]) -> list[str]:
+        """Reject unknown layer names rather than silently returning less.
+
+        A typo like "message" (singular) would otherwise produce a response
+        missing the layer the caller believed they asked for — the exact
+        class of bug that is invisible until an agent starts answering
+        without its history.
+        """
+        unknown = [name for name in v if name not in CONTEXT_LAYERS]
+        if unknown:
+            raise ValueError(
+                f"unknown layer(s) {unknown}; valid layers are {list(CONTEXT_LAYERS)}"
+            )
         return v
 
 
@@ -581,6 +651,121 @@ def _hybrid_pool_k(top_k: int) -> int:
     capped at 50 to respect the API's top_k contract.
     """
     return min(top_k * 4, 50)
+
+
+# ── Context budgeting (R7-C1) ──────────────────────────────────────────────
+# Pure functions: no DB, no request state. Unit-tested in
+# tests/test_context_budget.py without a Postgres instance.
+
+
+def _item_chars(item: dict, text_keys: tuple[str, ...]) -> int:
+    """Billable character cost of one assembled item.
+
+    Only the free-text fields are charged. Ids, scores and enum labels are
+    bounded and near-constant per item, so charging them would add noise
+    without changing any decision. Counting characters (not tokens) is
+    deliberate: the server has no tokenizer and must not load one — callers
+    that care about exact tokens apply their own second pass, as the bundled
+    Hermes client already does.
+
+    Args:
+        item: one assembled dict (a fact, a topic or a message).
+        text_keys: field names on `item` whose string values are charged.
+
+    Returns:
+        Total character count across present, non-None text_keys.
+    """
+    return sum(len(item[k]) for k in text_keys if item.get(k))
+
+
+def _fit_items(
+    items: list[dict],
+    text_keys: tuple[str, ...],
+    remaining: int | float,
+) -> tuple[list[dict], int, int]:
+    """Take items in order until the character budget is exhausted.
+
+    Whole-item granularity: a fact or message is either fully present or
+    absent. Half a fact is worse than no fact — it reads as complete to the
+    model but has lost its qualifier ("do not refactor the auth module" vs
+    "do not refactor the auth module *before the mobile cutover*").
+
+    Callers pass items in the order they want them preserved, so the tail is
+    what gets dropped:
+      facts    - ranked best-first, so the worst-ranked drop
+      topics   - updated_at DESC, so the stalest drop
+      messages - newest-first, so the oldest drop (reversed by the caller
+                 afterwards to restore chronological order)
+
+    Args:
+        items: candidate items, most-important first.
+        text_keys: fields charged against the budget (see _item_chars).
+        remaining: characters still available; may be 0, or math.inf when the
+            caller passed budget_chars=0 (uncapped).
+
+    Returns:
+        (kept, used_chars, dropped_count)
+    """
+    kept: list[dict] = []
+    used = 0
+    for item in items:
+        cost = _item_chars(item, text_keys)
+        if used + cost > remaining:
+            break  # ordered input: everything after this is lower priority
+        kept.append(item)
+        used += cost
+    return kept, used, len(items) - len(kept)
+
+
+def _fit_text(text: str, remaining: int | float) -> tuple[str, int, bool]:
+    """Fit a single text blob (the profile doc) into the remaining budget.
+
+    Unlike list layers this one is cut mid-value rather than dropped whole.
+    The profile doc is the single highest-value block in the response and the
+    worker already caps it at PROFILE_DOC_BUDGET (2000 chars), so a cut here
+    is a pathological case — but a truncated profile still orients the agent,
+    whereas an absent one does not.
+
+    Args:
+        text: the blob, possibly empty.
+        remaining: characters still available; may be 0, or math.inf when the
+            caller passed budget_chars=0 (uncapped).
+
+    Returns:
+        (fitted_text, used_chars, was_truncated)
+    """
+    if not text:
+        return "", 0, False
+    if len(text) <= remaining:
+        return text, len(text), False
+    # No room for even the marker → return nothing rather than a bare "…".
+    if remaining <= len(CONTEXT_TRUNCATION_MARKER):
+        return "", 0, True
+    cut = text[: remaining - len(CONTEXT_TRUNCATION_MARKER)] + CONTEXT_TRUNCATION_MARKER
+    return cut, len(cut), True
+
+
+def _budget_report(limit: int, used: int, dropped: dict[str, int]) -> dict:
+    """Shape the per-response `budget` block.
+
+    Emitted on every /memory/context response so an operator can answer "did
+    the agent actually receive that fact?" from a log line instead of a
+    repro. `dropped` only lists layers that lost something, so the common
+    case is `{}` and a non-empty dict is itself the signal.
+
+    Args:
+        limit: the requested budget_chars (0 = uncapped).
+        used: characters actually emitted across all layers.
+        dropped: layer name -> number of items withheld.
+
+    Returns:
+        Dict with limit_chars, used_chars and dropped.
+    """
+    return {
+        "limit_chars": limit,
+        "used_chars": used,
+        "dropped": {k: v for k, v in dropped.items() if v},
+    }
 
 
 async def get_pool() -> asyncpg.Pool:
@@ -1194,11 +1379,46 @@ async def memory_delete(request: Request, fact_id: str):
 
 
 @app.post("/api/v1/memory/context")
-async def memory_context(request: Request, req: SearchRequest):
-    """Multi-turn context assembly.
+async def memory_context(request: Request, req: ContextRequest):
+    """Layered, budgeted multi-turn context assembly (R7-C1).
 
-    Returns relevant facts + recent messages from episodic store.
-    Uses pagination (limit/offset) to prevent OOM.
+    Assembles the whole memory pyramid in one round trip and caps the
+    result at a character budget:
+
+        profile  (L3) worker-maintained user summary
+        topics   (L2) active topic-track summaries
+        facts    (L1) retrieved typed records, vector or hybrid arm
+        messages (L0) raw episodic tail, chronological
+
+    Before R7-C1 this endpoint returned only facts + a hardcoded 20 messages,
+    with no size cap, and callers had to make two further round trips
+    (GET /profile/doc, GET /topics) to obtain the upper layers. The budget
+    lived solely in the bundled Hermes client, so any other client — the
+    curl one-liner in the runbook included — could pull an unbounded
+    response.
+
+    Layers are filled highest-first and the budget is spent in the same
+    order, so raw messages (the only cheaply re-fetchable layer) yield
+    first. Anything withheld is reported in the `budget.dropped` block
+    rather than silently omitted.
+
+    Request:
+        See ContextRequest — budget_chars (0 = uncapped), include_layers,
+        recent_messages, plus the inherited SearchRequest fields.
+
+    Returns:
+        content_trust: per-layer trust labels; stored memory is untrusted
+                       input and must not be executed as instructions.
+        budget:        limit_chars / used_chars / dropped (see _budget_report)
+        profile:       {"text": str, "updated_at": str|None, "truncated": bool}
+        topics:        list of {id, title, summary, updated_at}
+        facts:         list of {fact_id, text, distance, score, fact_type, source}
+        messages:      list of {message_id, role, content, sequence_number,
+                       session_id}, oldest-first
+
+    Layers not named in include_layers are absent from the response entirely,
+    which is how a caller distinguishes "not requested" from "requested but
+    budgeted away" (the latter appears in budget.dropped).
     """
     profile_id = await authenticate(request)
     await check_rate_limit(profile_id)
@@ -1216,51 +1436,109 @@ async def memory_context(request: Request, req: SearchRequest):
         else None
     )
 
+    wanted = set(req.include_layers)
     hybrid = _hybrid_enabled() and bool(req.query)
     pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
-    async with db_transaction(profile_id) as conn:
-        await _tune_hnsw_ef_search(conn, pool_k)
-        vec_rows = await _vector_rows(conn, req.embedding, None, pool_k)
-        kw_rows = (
-            await _keyword_rows(conn, req.query, None, pool_k) if hybrid else []
-        )
 
-        # Recent messages (last 20). Scoped to one conversation when the caller
-        # supplies conversation_id; otherwise the profile's global recency (M-4).
-        if conversation_uuid is not None:
-            msg_rows = await conn.fetch(
-                """
-                SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
-                       c.hermes_session_id
-                FROM messages m
-                JOIN conversations c ON m.conversation_id = c.id
-                WHERE m.profile_id = $1 AND m.conversation_id = $2
-                ORDER BY m.created_at DESC
-                LIMIT 20
-                """,
-                profile_id, conversation_uuid,
-            )
-        else:
-            msg_rows = await conn.fetch(
-                """
-                SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
-                       c.hermes_session_id
-                FROM messages m
-                JOIN conversations c ON m.conversation_id = c.id
-                WHERE m.profile_id = $1
-                ORDER BY m.created_at DESC
-                LIMIT 20
-                """,
+    # One transaction for all four layers: the upper layers used to cost two
+    # extra authenticated round trips, and splitting them across transactions
+    # could return a profile doc and topic set from different worker cycles.
+    async with db_transaction(profile_id) as conn:
+        profile_row = None
+        if "profile" in wanted:
+            profile_row = await conn.fetchrow(
+                "SELECT profile_doc, profile_doc_updated_at FROM profiles WHERE id = $1",
                 profile_id,
             )
 
-    fact_items = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
-    return {
-        "content_trust": {
-            "facts": MEMORY_CONTEXT_CONTENT_TRUST,
-            "messages": MEMORY_CONTEXT_CONTENT_TRUST,
-        },
-        "facts": [
+        topic_rows = []
+        if "topics" in wanted:
+            topic_rows = await conn.fetch(
+                "SELECT id, title, summary, updated_at FROM topic_tracks "
+                "WHERE profile_id = $1 AND status = 'active' ORDER BY updated_at DESC",
+                profile_id,
+            )
+
+        vec_rows: list[dict] = []
+        kw_rows: list[dict] = []
+        if "facts" in wanted:
+            await _tune_hnsw_ef_search(conn, pool_k)
+            vec_rows = await _vector_rows(conn, req.embedding, None, pool_k)
+            if hybrid:
+                kw_rows = await _keyword_rows(conn, req.query, None, pool_k)
+
+        msg_rows = []
+        if "messages" in wanted and req.recent_messages > 0:
+            # Scoped to one conversation when the caller supplies
+            # conversation_id; otherwise the profile's global recency (M-4).
+            if conversation_uuid is not None:
+                msg_rows = await conn.fetch(
+                    """
+                    SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
+                           c.hermes_session_id
+                    FROM messages m
+                    JOIN conversations c ON m.conversation_id = c.id
+                    WHERE m.profile_id = $1 AND m.conversation_id = $2
+                    ORDER BY m.created_at DESC
+                    LIMIT $3
+                    """,
+                    profile_id, conversation_uuid, req.recent_messages,
+                )
+            else:
+                msg_rows = await conn.fetch(
+                    """
+                    SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
+                           c.hermes_session_id
+                    FROM messages m
+                    JOIN conversations c ON m.conversation_id = c.id
+                    WHERE m.profile_id = $1
+                    ORDER BY m.created_at DESC
+                    LIMIT $2
+                    """,
+                    profile_id, req.recent_messages,
+                )
+
+    # ── Shape each layer, then spend the budget on it in pyramid order ──
+    # budget_chars == 0 is the documented "uncapped" escape hatch; a huge
+    # sentinel keeps the single code path below instead of branching.
+    remaining: int | float = req.budget_chars if req.budget_chars > 0 else math.inf
+    used = 0
+    dropped: dict[str, int] = {}
+    payload: dict = {}
+
+    if "profile" in wanted:
+        doc = (profile_row["profile_doc"] if profile_row else "") or ""
+        text, cost, truncated = _fit_text(doc, remaining)
+        remaining -= cost
+        used += cost
+        payload["profile"] = {
+            "text": text,
+            "updated_at": (
+                profile_row["profile_doc_updated_at"].isoformat()
+                if profile_row and profile_row["profile_doc_updated_at"] else None
+            ),
+            "truncated": truncated,
+        }
+
+    if "topics" in wanted:
+        topics = [
+            {
+                "id": str(r["id"]),
+                "title": r["title"],
+                "summary": r["summary"],
+                "updated_at": r["updated_at"].isoformat(),
+            }
+            for r in topic_rows
+        ]
+        kept, cost, n_dropped = _fit_items(topics, ("title", "summary"), remaining)
+        remaining -= cost
+        used += cost
+        dropped["topics"] = n_dropped
+        payload["topics"] = kept
+
+    if "facts" in wanted:
+        fact_items = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
+        facts = [
             {
                 "fact_id": m["id"],
                 "text": m["text"],
@@ -1270,8 +1548,15 @@ async def memory_context(request: Request, req: SearchRequest):
                 "source": m["source"],
             }
             for m in fact_items
-        ],
-        "messages": [
+        ]
+        kept, cost, n_dropped = _fit_items(facts, ("text",), remaining)
+        remaining -= cost
+        used += cost
+        dropped["facts"] = n_dropped
+        payload["facts"] = kept
+
+    if "messages" in wanted:
+        messages = [
             {
                 "message_id": str(r["id"]),
                 "role": r["role"],
@@ -1279,9 +1564,27 @@ async def memory_context(request: Request, req: SearchRequest):
                 "sequence_number": r["sequence_number"],
                 "session_id": r["hermes_session_id"],
             }
-            for r in reversed(msg_rows)  # chronological order
-        ],
+            for r in msg_rows  # newest-first: _fit_items drops the oldest
+        ]
+        kept, cost, n_dropped = _fit_items(messages, ("content",), remaining)
+        used += cost
+        dropped["messages"] = n_dropped
+        payload["messages"] = list(reversed(kept))  # restore chronological order
+
+    payload["content_trust"] = {
+        layer: MEMORY_CONTEXT_CONTENT_TRUST for layer in CONTEXT_LAYERS if layer in wanted
     }
+    payload["budget"] = _budget_report(req.budget_chars, used, dropped)
+
+    if payload["budget"]["dropped"]:
+        # WARNING, not DEBUG: a bitten budget means the agent answered with
+        # less memory than exists, which is the first thing to check when
+        # someone reports "it forgot something it definitely knew".
+        logger.warning(
+            "context budget exceeded: limit=%d used=%d dropped=%s",
+            req.budget_chars, used, payload["budget"]["dropped"],
+        )
+    return payload
 
 
 @app.post("/api/v1/memory/feedback")
