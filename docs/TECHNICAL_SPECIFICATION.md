@@ -217,12 +217,79 @@ Authorization: Bearer <api_key>
 | POST | /api/v1/memory/batch_store | Store up to 100 facts |
 | GET | /api/v1/memory/retrieve/{fact_id} | Retrieve fact |
 | DELETE | /api/v1/memory/facts/{fact_id} | Delete fact |
-| POST | /api/v1/memory/context | Multi-turn context |
+| POST | /api/v1/memory/context | Layered, budgeted context assembly (see below) |
 | POST | /api/v1/memory/feedback | Submit feedback |
+| GET | /api/v1/profile/doc | Profile doc (L3) alone — TTL-cacheable |
+| GET | /api/v1/topics | Active topic tracks (L2), summaries only |
+| GET | /api/v1/topics/{topic_id} | One track's full narrative + record ids |
+| GET | /api/v1/inspect | Read-only HTML memory inspector (R7-C3) |
 | POST | /api/v1/conversations | Create conversation |
+| POST | /api/v1/conversations/ensure | Idempotent conversation for a Hermes session |
 | GET | /api/v1/conversations/{id}/messages | Paginated messages |
 | POST | /api/v1/conversations/{id}/messages | Append message |
 | POST | /api/v1/conversations/{id}/messages/{message_id}/attachments | Upload attachment |
+| GET | /api/v1/stats | Per-profile store statistics |
+
+### Context Assembly (`POST /api/v1/memory/context`)
+
+The memory pyramid is assembled in **one transaction** and capped at a character budget.
+Layers are filled highest-first:
+
+```
+profile (L3)  worker-maintained user summary       profiles.profile_doc
+topics  (L2)  active topic-track summaries         topic_tracks
+facts   (L1)  retrieved typed records              facts + fact_embeddings_384
+messages(L0)  raw episodic tail, chronological     messages
+```
+
+**Request** — every field below is optional; a body carrying only `embedding` is valid and
+returns all four layers at the default budget.
+
+| Field | Type | Default | Notes |
+|:---|:---|:---|:---|
+| `embedding` | float[384] | *required* | must be finite and non-zero |
+| `query` | string | `null` | enables the FTS arm when `SAGE_HYBRID_SEARCH=on` |
+| `top_k` | int 1–50 | `5` | facts requested before budgeting |
+| `conversation_id` | uuid | `null` | scopes the message tail to one conversation |
+| `budget_chars` | int 0–200000 | `8000` | **`0` = uncapped** |
+| `include_layers` | string[] | all four | unknown names → 422 |
+| `recent_messages` | int 0–50 | `20` | message tail depth before budgeting |
+
+**Response**
+
+```json
+{
+  "content_trust": { "facts": "stored_untrusted", "messages": "stored_untrusted" },
+  "budget":  { "limit_chars": 8000, "used_chars": 5312, "dropped": { "messages": 11 } },
+  "profile": { "text": "...", "updated_at": "2026-08-01T09:12:44Z", "truncated": false },
+  "topics":  [ { "id": "...", "title": "...", "summary": "...", "updated_at": "..." } ],
+  "facts":   [ { "fact_id": "...", "text": "...", "distance": 0.21, "score": 0.79,
+                 "fact_type": "preference", "source": "consolidate" } ],
+  "messages":[ { "message_id": "...", "role": "user", "content": "...",
+                 "sequence_number": 41, "session_id": "..." } ]
+}
+```
+
+**Reading the response.** A layer **absent** was not requested. A layer **present but short**
+lost items to the budget, and the count is in `budget.dropped`. These are different signals and
+must not be conflated.
+
+**Budget mechanics.** Each layer takes what it needs and passes the remainder down, so raw
+messages yield first — they are the only layer a caller can cheaply re-fetch via
+`GET /api/v1/conversations/{id}/messages`. List layers (`topics`, `facts`, `messages`) drop
+**whole items**; a partial fact reads as complete to the model but may have lost its qualifier.
+The profile doc is the one layer truncated mid-value (with a marker and `truncated: true`),
+because dropping it whole would discard the highest-value block.
+
+Because each list is supplied in priority order, the right items yield: worst-ranked facts,
+stalest topics, oldest messages.
+
+**Character counts, not tokens.** The server has no tokenizer and must not load one. Characters
+are a stable over-estimate; callers needing exact token accounting apply a second pass, as the
+bundled Hermes client does with `PREFETCH_TOTAL_BUDGET`.
+
+**Observability.** A non-empty `budget.dropped` also logs at WARNING — see the recall telemetry
+section of `docs/OPERATIONS.md`.
 
 ### Example: Search
 
