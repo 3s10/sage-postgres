@@ -326,7 +326,7 @@ Prioritized for your multi-agent / shared-memory use case.
 |:---|:---|
 | Network | Jumbo frames only if end-to-end supported; otherwise default MTU is fine |
 | nginx | `keepalive 32` (already set); increase if many idle agents |
-| FastAPI | `SAGE_WORKERS=2–4` on 8+ vCPU; each worker = own pool |
+| FastAPI | **`SAGE_WORKERS=1` — higher values exit at import.** Rate limiting is per-process in-memory, so N workers would grant each profile N× its limit (R3-P3). Scale with a shared rate-limit backend first, not by raising this. |
 | PostgreSQL | `shared_buffers` 25% RAM; monitor `pg_stat_bgwriter` |
 | pgvector | HNSW params set at index creation — rebuild if recall drops |
 | Agents | Batch stores via `/memory/batch_store` (up to 100) to reduce round trips |
