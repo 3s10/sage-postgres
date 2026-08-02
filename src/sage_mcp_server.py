@@ -768,6 +768,104 @@ def _budget_report(limit: int, used: int, dropped: dict[str, int]) -> dict:
     }
 
 
+# ── Recall telemetry (R7-C2) ───────────────────────────────────────────────
+# Purely observational. Nothing here filters, reorders or otherwise touches
+# what a caller receives — if any of this changes a response, it is a bug.
+#
+# The question this answers: "is retrieval quality drifting?" Offline eval
+# (scripts/eval_retrieval.py against docs/napmem/*.json) only measures a frozen
+# golden set on demand. It cannot see a degraded HNSW index, a client that
+# started sending unnormalized embeddings, or a corpus that grew past the
+# point where top_k=5 still covers the answer. Those show up as a slow slide
+# in live score distributions, which is what this emits.
+#
+# ponytail: log lines, not a metrics table. One INSERT per retrieval on the
+# hot path buys SQL queryability that `scripts/report_recall.py` already
+# provides by parsing the log stream. The ceiling is log retention — if you
+# need more than journald keeps, promote this to a table with a retention
+# policy in schema/08_retention.sql.
+
+# Mirrors PREFETCH_SIMILARITY_FLOOR in the bundled Hermes client. Kept as a
+# separate env knob because this one is observational: raising it changes what
+# gets *counted* as a usable hit, never what gets returned.
+SAGE_RECALL_FLOOR = float(os.getenv("SAGE_RECALL_FLOOR", "0.30"))
+
+
+def _recall_signal(hits: list[dict], floor: float = SAGE_RECALL_FLOOR) -> dict:
+    """Summarize one retrieval's quality into loggable scalars.
+
+    Keyword-only hits (from the FTS arm) carry `distance: None` and therefore
+    no score. They are counted in `returned` and in `usable` — an exact-term
+    match is evidence regardless of vector distance, which is the same rule
+    the Hermes client applies — but they are excluded from the score
+    percentiles, since averaging a missing value would drag the distribution
+    toward zero and manufacture a phantom regression.
+
+    Args:
+        hits: assembled result dicts, each optionally carrying a float "score".
+        floor: similarity below which a scored hit is treated as noise.
+
+    Returns:
+        returned: how many hits were handed back.
+        usable:   hits at or above the floor, plus all keyword-only hits.
+        top:      best score, or None when no hit carried one.
+        median:   median score across scored hits only, or None.
+        empty:    True when nothing usable came back — the signal that matters
+                  most, because it means the agent answered with no memory.
+    """
+    scored = sorted(
+        (h["score"] for h in hits if h.get("score") is not None), reverse=True
+    )
+    keyword_only = sum(1 for h in hits if h.get("score") is None)
+    usable = sum(1 for s in scored if s >= floor) + keyword_only
+    median = None
+    if scored:
+        mid = len(scored) // 2
+        median = scored[mid] if len(scored) % 2 else (scored[mid - 1] + scored[mid]) / 2
+    return {
+        "returned": len(hits),
+        "usable": usable,
+        "top": scored[0] if scored else None,
+        "median": median,
+        "empty": usable == 0,
+    }
+
+
+def _log_recall(endpoint: str, signal: dict, *, hybrid: bool) -> None:
+    """Emit one machine-parseable recall line.
+
+    Format is deliberately flat `key=value`, not JSON: it survives journald,
+    `docker logs` and plain files identically, and `scripts/report_recall.py`
+    parses it with a single regex. The `recall` prefix is the grep anchor.
+
+    Level is INFO for a normal retrieval and WARNING when nothing usable came
+    back, so an operator can alert on the empty case without ingesting the
+    whole stream.
+
+    Args:
+        endpoint: which route produced this ("search" | "context").
+        signal: the dict from _recall_signal.
+        hybrid: whether the FTS arm ran, since the two modes have different
+            expected distributions and must not be pooled when trending.
+    """
+    line = (
+        "recall endpoint=%s hybrid=%d returned=%d usable=%d top=%s median=%s empty=%d"
+    )
+    args = (
+        endpoint,
+        int(hybrid),
+        signal["returned"],
+        signal["usable"],
+        f"{signal['top']:.4f}" if signal["top"] is not None else "na",
+        f"{signal['median']:.4f}" if signal["median"] is not None else "na",
+        int(signal["empty"]),
+    )
+    if signal["empty"]:
+        logger.warning(line, *args)
+    else:
+        logger.info(line, *args)
+
+
 async def get_pool() -> asyncpg.Pool:
     """Return the application-level asyncpg pool."""
     if _pool is None:
@@ -1190,21 +1288,23 @@ async def memory_search(request: Request, req: SearchRequest):
         )
 
     merged = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
-    return {
-        "results": [
-            {
-                "id": m["id"],
-                "text": m["text"],
-                "distance": m["distance"],
-                # score is None for keyword-only hits (no vector distance) —
-                # clients treat None as "keep" (exact-term evidence)
-                "score": _similarity_score(m["distance"]) if m["distance"] is not None else None,
-                "fact_type": m["fact_type"],
-                "source": m["source"],
-            }
-            for m in merged
-        ]
-    }
+    results = [
+        {
+            "id": m["id"],
+            "text": m["text"],
+            "distance": m["distance"],
+            # score is None for keyword-only hits (no vector distance) —
+            # clients treat None as "keep" (exact-term evidence)
+            "score": _similarity_score(m["distance"]) if m["distance"] is not None else None,
+            "fact_type": m["fact_type"],
+            "source": m["source"],
+        }
+        for m in merged
+    ]
+    # R7-C2: observational only — measured after the response is final so it
+    # cannot influence what the caller receives.
+    _log_recall("search", _recall_signal(results), hybrid=hybrid)
+    return {"results": results}
 
 
 @app.post("/api/v1/memory/store")
@@ -1549,6 +1649,16 @@ async def memory_context(request: Request, req: ContextRequest):
             }
             for m in fact_items
         ]
+        # R7-C2: observational only. Measured on what retrieval *found*, before
+        # the R7-C1 budget is applied — recall quality and budget pressure are
+        # independent signals and must not be conflated. A fact that was
+        # retrieved well and then dropped for space is a budget event, reported
+        # in `budget.dropped`; counting it as a recall miss here would make a
+        # too-small budget look like a degrading index.
+        # Context recall is also tracked separately from /memory/search: prefetch
+        # fires every agent turn, search only when the model asks, and pooling
+        # them would hide a regression in either one.
+        _log_recall("context", _recall_signal(facts), hybrid=hybrid)
         kept, cost, n_dropped = _fit_items(facts, ("text",), remaining)
         remaining -= cost
         used += cost
