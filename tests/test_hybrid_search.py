@@ -12,7 +12,10 @@ import pytest
 
 os.environ.setdefault("SAGE_DSN", "postgresql://sage_app@localhost/sage")
 
-from sage_mcp_server import _rrf_merge  # noqa: E402
+# R7-C5: fusion now lives in sage_retrieval. The integration tests below still
+# need the server (they drive it through TestClient), so the SAGE_DSN default
+# above stays — but the unit tests in TestRrfMerge no longer depend on it.
+from sage_retrieval import rrf_merge as _rrf_merge  # noqa: E402
 
 
 def _row(rid: str, distance: float | None = None) -> dict:

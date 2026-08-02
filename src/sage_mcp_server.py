@@ -55,6 +55,24 @@ from sage_auth import AuthenticationError, verify_bearer_token
 from sage_guard import DEFAULT_POLICY, PiiRejectionError, guard_json, guard_text, scan_attachment
 from sage_types import FactType
 
+# R7-C5: retrieval moved to its own module so it can be read and tested without
+# loading the server. Aliased back to the original private names rather than
+# renaming ~20 call sites — the rename would bury the actual change (a file
+# move) in unrelated churn, and these names are internal to this module anyway.
+# New code should import from sage_retrieval directly.
+from sage_retrieval import (  # noqa: F401  (RRF_K re-exported for existing tests)
+    RRF_K,
+    exclude_legacy as _exclude_legacy,
+    fact_conditions as _fact_conditions,
+    hybrid_enabled as _hybrid_enabled,
+    hybrid_pool_k as _hybrid_pool_k,
+    keyword_rows as _keyword_rows,
+    rrf_merge as _rrf_merge,
+    similarity_score as _similarity_score,
+    tune_hnsw_ef_search as _tune_hnsw_ef_search,
+    vector_rows as _vector_rows,
+)
+
 # ── Configuration ──────────────────────────────────────────────────────────
 
 def _require_dsn() -> str:
@@ -438,14 +456,6 @@ def guard_sensitive_attachment(
         ) from exc
 
 
-def _similarity_score(distance: float) -> float:
-    # pgvector cosine distance is in [0, 2] for normalized vectors
-    """Map pgvector cosine distance to a [0,1] similarity (1 - distance,
-    clamped at 0). Clients floor on this value (PREFETCH_SIMILARITY_FLOOR).
-    """
-    return max(0.0, 1.0 - distance)
-
-
 def _validate_search_embedding(embedding: list[float]) -> None:
     """Shared guard for search endpoints (prefetch uses /memory/context)."""
     if not any(embedding) or not all(math.isfinite(v) for v in embedding):
@@ -504,154 +514,6 @@ def _resolve_store_embedding(text: str, client_embedding: list[float]) -> list[f
                 detail="embedding does not match text",
             )
     return client_embedding
-
-
-async def _tune_hnsw_ef_search(conn: asyncpg.Connection, top_k: int) -> None:
-    """Raise hnsw.ef_search for this transaction so recall holds when top_k
-    approaches or exceeds the pgvector default (40). Transaction-local so it
-    never leaks onto a pooled connection (Fable review M-3)."""
-    ef_search = max(top_k * 2, 40)
-    await conn.execute("SELECT set_config('hnsw.ef_search', $1, true)", str(ef_search))
-
-
-def _search_hit(row: asyncpg.Record) -> dict:
-    """Shape one facts row into the legacy search-hit dict (distance+score)."""
-    dist = float(row["distance"])
-    return {
-        "fact_id": str(row["id"]),
-        "text": row["text"],
-        "distance": dist,
-        "score": _similarity_score(dist),
-        "fact_type": row["fact_type"],
-        "source": row["source"],
-    }
-
-
-# ── Hybrid retrieval (NapMem Phase 1) ──────────────────────────────────────
-
-RRF_K = 60  # standard reciprocal-rank-fusion constant; same value the NapMem paper uses
-
-
-def _hybrid_enabled() -> bool:
-    # Read per call (not at import) so ops can flip the flag without a code
-    # change and tests can monkeypatch the env.
-    """SAGE_HYBRID_SEARCH flag, read per request so ops can flip it without
-    a restart and tests can monkeypatch the env.
-    """
-    return os.getenv("SAGE_HYBRID_SEARCH", "off").strip().lower() == "on"
-
-
-def _exclude_legacy() -> bool:
-    """Phase 2c: exclude legacy agent_memory turn blobs from default retrieval.
-
-    Explicit fact_type='agent_memory' requests still return them."""
-    return os.getenv("SAGE_EXCLUDE_LEGACY", "off").strip().lower() == "on"
-
-
-def _fact_conditions(fact_type, params: list) -> str:
-    """Shared WHERE tail for both retrieval arms (requires schema 10)."""
-    conds = ["f.status = 'active'"]
-    if fact_type:
-        params.append(fact_type.value)
-        conds.append(f"f.fact_type = ${len(params)}")
-    elif _exclude_legacy():
-        conds.append("f.fact_type <> 'agent_memory'")
-    return " AND ".join(conds)
-
-
-async def _vector_rows(
-    conn: asyncpg.Connection,
-    embedding: list[float],
-    fact_type,
-    limit: int,
-) -> list[dict]:
-    """Vector arm: pgvector cosine top-N as plain dicts (distance None if non-finite)."""
-    params: list = [embedding]
-    query = (
-        "SELECT f.id, f.text, fe.embedding <=> $1 AS distance,\n"
-        "       f.fact_type, f.source\n"
-        "FROM facts f\n"
-        "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
-    )
-    query += "WHERE " + _fact_conditions(fact_type, params) + "\n"
-    params.append(limit)
-    query += "ORDER BY fe.embedding <=> $1\n"
-    query += "LIMIT $" + str(len(params)) + "\n"
-    rows = await conn.fetch(query, *params)
-    return [
-        {
-            "id": str(r["id"]),
-            "text": r["text"],
-            # zero-norm stored vectors also yield NaN; JSON has no NaN
-            "distance": float(r["distance"]) if math.isfinite(r["distance"]) else None,
-            "fact_type": r["fact_type"],
-            "source": r["source"],
-        }
-        for r in rows
-    ]
-
-
-async def _keyword_rows(
-    conn: asyncpg.Connection,
-    query_text: str,
-    fact_type,
-    limit: int,
-) -> list[dict]:
-    """Keyword arm: Postgres FTS over facts.text_tsv, ranked by ts_rank.
-
-    websearch_to_tsquery never raises on user input (unlike to_tsquery)."""
-    params: list = [query_text]
-    query = (
-        "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS tsq)\n"
-        "SELECT f.id, f.text, f.fact_type, f.source\n"
-        "FROM facts f, q\n"
-        "WHERE f.text_tsv @@ q.tsq\n"
-    )
-    query += "AND " + _fact_conditions(fact_type, params) + "\n"
-    params.append(limit)
-    query += (
-        "ORDER BY ts_rank(f.text_tsv, q.tsq) DESC\n"
-        "LIMIT $" + str(len(params)) + "\n"
-    )
-    rows = await conn.fetch(query, *params)
-    return [
-        {
-            "id": str(r["id"]),
-            "text": r["text"],
-            "distance": None,  # keyword-only hit; no vector distance
-            "fact_type": r["fact_type"],
-            "source": r["source"],
-        }
-        for r in rows
-    ]
-
-
-def _rrf_merge(vector_rows: list[dict], keyword_rows: list[dict], top_k: int) -> list[dict]:
-    """Reciprocal-rank fusion over two ranked arms. Pure function (unit-tested).
-
-    Rank-only fusion — cosine distance and ts_rank live on incomparable scales,
-    so no score normalization or weights. When an id appears in both arms, the
-    distance-bearing (vector) row is kept so callers can compute a score."""
-    scores: dict[str, float] = {}
-    best: dict[str, dict] = {}
-    for rows in (vector_rows, keyword_rows):
-        for i, row in enumerate(rows):
-            rid = row["id"]
-            scores[rid] = scores.get(rid, 0.0) + 1.0 / (RRF_K + i + 1)
-            if rid not in best or (
-                best[rid].get("distance") is None and row.get("distance") is not None
-            ):
-                best[rid] = row
-    ranked = sorted(scores, key=scores.get, reverse=True)
-    return [best[rid] for rid in ranked[:top_k]]
-
-
-def _hybrid_pool_k(top_k: int) -> int:
-    # Deeper per-arm pool fuses better; cap respects the top_k <= 50 contract.
-    """Per-arm candidate pool for RRF: deeper than top_k fuses better;
-    capped at 50 to respect the API's top_k contract.
-    """
-    return min(top_k * 4, 50)
 
 
 # ── Context budgeting (R7-C1) ──────────────────────────────────────────────
