@@ -293,6 +293,19 @@ class SagePostgresMemoryProvider(MemoryProvider):
                 "query": query[:4096],
                 "embedding": embedding,
                 "top_k": 5,
+                # R7-C1: ask only for the layers this client formats itself.
+                # The profile doc is fetched separately by _get_profile_doc so
+                # it can be TTL-cached across turns (it changes once every ~50
+                # records); topic tracks are surfaced through the memory tools,
+                # not the prefetch block. Naming them here avoids paying for
+                # bytes we would discard.
+                "include_layers": ["facts", "messages"],
+                # Server-side ceiling. Deliberately larger than
+                # PREFETCH_TOTAL_BUDGET: this client applies a similarity floor
+                # first and then budgets, so it needs more candidates than it
+                # will keep. The server cap is the backstop, not the policy.
+                "budget_chars": PREFETCH_TOTAL_BUDGET * 3,
+                "recent_messages": PREFETCH_RECENT_MESSAGES,
             }
             if self._conversation_id:
                 body["conversation_id"] = self._conversation_id
