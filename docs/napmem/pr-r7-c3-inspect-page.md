@@ -183,6 +183,24 @@ curl -sS -H "Authorization: Bearer $KEY_B" \
   http://127.0.0.1:8744/api/v1/inspect | grep -c "$A_ONLY_FACT_TEXT"   # 0
 ```
 
+## Verification status
+
+Verified against a live PostgreSQL (pgvector/pgvector:pg16, schema via `deploy_schema.sh`):
+
+| Run | Result |
+|---|---|
+| Pure unit tests, no DB | 25 passed, 3 skipped |
+| Full suite, no DB | 143 passed, 28 skipped |
+| **Full suite, live DB** | **171 passed, 0 failed, 0 skipped** |
+
+The end-to-end XSS test now genuinely runs: it stores a real `<script>` payload through
+`/api/v1/memory/store` and asserts the rendered page contains `&lt;script&gt;` and no raw
+`<script>`. The security claim is demonstrated through the full stack, not only at unit level.
+
+**Hard dependency on R7-S1 (PR #57).** `inspect_page` reads `profiles`, which trips the same
+incomplete column grant described in `docs/napmem/pr-r7-s1-profile-id-grant.md`. Without #57
+this branch shows **2 integration failures**.
+
 ## Rollback
 
 Single commit. Additive only — one new route, no schema change, no migration, no change to any

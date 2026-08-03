@@ -62,6 +62,19 @@ or an nginx location that injects the header and is `allow 127.0.0.1; deny all;`
 | `tests/test_inspect_page.py` | **New** — 25 pure tests (6 escaping) + 3 integration |
 | `docs/napmem/pr-r7-c3-inspect-page.md` | **New** — plan, security rationale, verification |
 
+## Verification status
+
+**Verified against a live PostgreSQL** (pgvector/pgvector:pg16, schema via `deploy_schema.sh`):
+
+```
+full suite, live DB:  171 passed, 0 failed, 0 skipped
+main baseline:        143 passed
+```
+
+That includes `test_stored_xss_fact_is_escaped_end_to_end`, which stores a real `<script>` payload through the API and asserts the rendered page escapes it — the security claim is now demonstrated end to end, not just at the unit level.
+
+> **Requires [#57](https://github.com/3s10/sage-postgres/pull/57).** The inspector reads `profiles`, which trips a pre-existing incomplete column grant. Without it this branch shows **2 integration failures**. **Merge #57 first.**
+
 ## How to verify (junior dev)
 
 ```powershell
@@ -69,6 +82,12 @@ git checkout feat/memory-inspect-page
 $env:PYTHONPATH = "src"
 python -m pytest tests/test_inspect_page.py -v   # 25 passed, 3 skipped
 python -m pytest tests -q                        # 143 passed, 28 skipped
+```
+
+With a live database (after #57) — see [#57](https://github.com/3s10/sage-postgres/pull/57) for the container recipe:
+
+```bash
+python -m pytest tests -q                        # 171 passed
 ```
 
 Prove the XSS defence by hand:
@@ -95,7 +114,7 @@ Additive only — one new route, no schema change, no migration, no existing end
 
 ## Merge order
 
-Fully independent of #49 and #50 — different region of the file, no shared functions.
+**After [#57](https://github.com/3s10/sage-postgres/pull/57)** (hard dependency — 2 integration failures without it). Otherwise independent of #49 and #50 — different region of the file, no shared functions.
 
 ## Related docs
 
