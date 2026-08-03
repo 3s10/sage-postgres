@@ -195,3 +195,44 @@ grep SAGE_API_KEY ~/.hermes/sage.env # must exist for provider to work
 | `SAGE_LLM_URL` / `SAGE_LLM_MODEL` | host `.env` | — | worker's Lemonade endpoint |
 | `SAGE_LLM_ALLOW_REMOTE` | host `.env` | unset | `1` disables local-only LLM guard (**logs WARNING once**) |
 | `SAGE_CONSOLIDATE_INTERVAL` | worker env | 300 | loop seconds; `--once` for cron/timer |
+| `SAGE_RECALL_FLOOR` | server `.env` | 0.30 | observational only — what counts as a *usable* hit in telemetry; never filters results (R7-C2) |
+
+## Step 9 — Post-R7 verification (any host with repo + venv)
+
+Run after PRs #49–#53 land. Each check maps to one PR.
+
+```bash
+export PYTHONPATH=src
+
+# C1 — the context budget is enforced server-side, not just by the Python client
+curl -sS -X POST http://127.0.0.1:8744/api/v1/memory/context \
+  -H "Authorization: Bearer $SAGE_API_KEY" -H 'Content-Type: application/json' \
+  -d "{\"embedding\": $(python -c 'print([0.1]*384)'), \"budget_chars\": 200}" \
+  | python -c "import json,sys; d=json.load(sys.stdin); \
+      assert d['budget']['used_chars'] <= 200, d['budget']; \
+      assert set(d) >= {'profile','topics','facts','messages','budget'}, list(d); \
+      print('C1 OK', d['budget'])"
+
+# C2 — retrieval emits a recall line, and the aggregator parses it
+journalctl -u sage --since "10 minutes ago" | grep -c "recall endpoint=" # >= 1
+journalctl -u sage --since "1 hour ago" | python scripts/report_recall.py
+
+# C3 — inspector renders, with security headers, and escapes stored markup
+curl -sS -D/tmp/h -o /tmp/sage.html -H "Authorization: Bearer $SAGE_API_KEY" \
+  http://127.0.0.1:8744/api/v1/inspect
+grep -qi "default-src 'none'" /tmp/h && echo "C3 CSP OK"
+grep -c '<script>' /tmp/sage.html   # must be 0
+
+# C4 — skill export dry run (writes nothing)
+python scripts/export_skills.py --profile "$PROFILE_ID"
+
+# C5 — retrieval module imports with no environment at all
+env -u SAGE_DSN -u SAGE_ENV PYTHONPATH=src python -c \
+  "import sage_retrieval; print('C5 OK', sage_retrieval.RRF_K)"
+```
+
+**Expected:** `C1 OK`, at least one recall line, `C3 CSP OK` with zero raw `<script>`, a dry-run
+plan from C4, and `C5 OK 60`.
+
+If C1 fails with a `KeyError: 'budget'`, the server is still running pre-#49 code — check the
+deploy actually restarted the unit.

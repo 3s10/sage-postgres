@@ -153,12 +153,17 @@ Edit `/opt/sage-mcp/.env`:
 SAGE_DSN=postgresql://sage_app:CHANGE_ME_app@localhost:5432/sage
 SAGE_HOST=127.0.0.1
 SAGE_PORT=8744
-SAGE_WORKERS=2
+SAGE_WORKERS=1
 SAGE_RATE_LIMIT_RPM=2000
 SAGE_LOG_LEVEL=INFO
 SAGE_ENV=production
 SAGE_PII_POLICY=reject
 ```
+
+> **`SAGE_WORKERS` must be `1`.** The server raises `SystemExit` at import for any
+> higher value (`src/sage_mcp_server.py`), because rate limiting is per-process
+> in-memory and N workers would give each profile N× its configured limit. See
+> R3-P3 in `docs/napmem/SECURITY_REVIEW.md` for the ceiling and the upgrade path.
 
 Create two profiles — see **`docs/DATA_GOVERNANCE.md`**:
 

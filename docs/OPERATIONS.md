@@ -149,6 +149,88 @@ Facts dedupe on `(profile_id, text_hash)`. Two agents storing identical text →
 - Cron health check + disk + cert
 - pgAudit → rsyslog → central log host
 - nginx access log aggregation
+- **Recall drift check** (see below) — the one memory-specific signal
+
+### Recall telemetry (R7-C2)
+
+Every retrieval emits one flat line. This is the only signal that distinguishes "the agent is
+answering badly" from "the agent is answering badly *because retrieval degraded*".
+
+```
+2026-08-02 11:04:17 INFO [a1b2c3] recall endpoint=context hybrid=1 returned=5 usable=4 top=0.7912 median=0.5140 empty=0
+```
+
+| Field | Meaning |
+|:---|:---|
+| `endpoint` | `search` or `context` — **never pool these**, they have different callers |
+| `hybrid` | `1` when the FTS arm ran; the arms have different score distributions |
+| `returned` | hits handed to the caller |
+| `usable` | hits at/above `SAGE_RECALL_FLOOR`, plus all keyword-only hits |
+| `top` / `median` | best and median score over *scored* hits; `na` if none carried a score |
+| `empty` | `1` when nothing usable came back |
+
+**Empty results log at WARNING, everything else at INFO.** Watch WARNING alone and you catch
+every turn where the agent had no memory.
+
+Aggregate the trend:
+
+```bash
+journalctl -u sage --since "24 hours ago" | python scripts/report_recall.py
+
+# group             queries   empty  usable     p50     p90
+# ------------------------------------------------------------
+# context/hybrid         42    7.1%    3.40   0.612   0.804
+# search/vector           6    0.0%    4.00   0.559   0.702
+```
+
+`empty` is the headline. A **rising** `empty` or **falling** `p50` over days is the drift
+signature — a degrading HNSW index, a client sending unnormalized embeddings, or a corpus that
+outgrew `top_k`. A single high reading is usually negative queries doing their job.
+
+Alerting from cron:
+
+```bash
+journalctl -u sage --since "1 hour ago" \
+  | python scripts/report_recall.py --fail-over-empty-rate 0.25 \
+  || echo "SAGE recall degraded" | mail -s "SAGE alert" ops@example.com
+```
+
+**Ceiling:** this is log-derived, so history equals log retention. If you need longer, promote
+the emitter to a `retrieval_metrics` table with a policy in `schema/08_retention.sql` — the
+emitter is one function and the parser is already separate.
+
+`SAGE_RECALL_FLOOR` (default `0.30`) mirrors `PREFETCH_SIMILARITY_FLOOR` in the Hermes client.
+It is observational only — raising it changes what is *counted* as usable, never what is
+returned. **If you change the client floor, change this to match**, or the telemetry describes a
+system you are not running.
+
+### Memory inspector (R7-C3)
+
+`GET /api/v1/inspect` renders the profile doc, topic tracks, record counts, recent facts, the
+supersede chain and the consolidation checkpoint as one read-only HTML page. It is the fastest
+path through the "it forgot something" runbook below.
+
+Browsers cannot set an `Authorization` header by typing a URL, and a `?key=` parameter would put
+the API key in browser history, referrers and access logs. Either fetch it:
+
+```bash
+curl -sS -H "Authorization: Bearer $SAGE_API_KEY" \
+    http://127.0.0.1:8744/api/v1/inspect > /tmp/sage.html && xdg-open /tmp/sage.html
+```
+
+…or have nginx inject the header on a localhost-only location:
+
+```nginx
+location /api/v1/inspect {
+    allow 127.0.0.1;
+    deny  all;
+    proxy_set_header Authorization "Bearer <operator key>";
+    proxy_pass http://127.0.0.1:8744;
+}
+```
+
+The page is served with `Content-Security-Policy: default-src 'none'` and contains no
+JavaScript. Everything it shows is stored, untrusted text — displayed, never executed.
 
 ### Recommended additions (software changes)
 
@@ -244,7 +326,7 @@ Prioritized for your multi-agent / shared-memory use case.
 |:---|:---|
 | Network | Jumbo frames only if end-to-end supported; otherwise default MTU is fine |
 | nginx | `keepalive 32` (already set); increase if many idle agents |
-| FastAPI | `SAGE_WORKERS=2–4` on 8+ vCPU; each worker = own pool |
+| FastAPI | **`SAGE_WORKERS=1` — higher values exit at import.** Rate limiting is per-process in-memory, so N workers would grant each profile N× its limit (R3-P3). Scale with a shared rate-limit backend first, not by raising this. |
 | PostgreSQL | `shared_buffers` 25% RAM; monitor `pg_stat_bgwriter` |
 | pgvector | HNSW params set at index creation — rebuild if recall drops |
 | Agents | Batch stores via `/memory/batch_store` (up to 100) to reduce round trips |
@@ -275,6 +357,47 @@ Restart order: PostgreSQL → sage-mcp → nginx.
 - Embeddings present? `SELECT count(*) FROM fact_embeddings_384;`
 - Wrong profile? Agents must use same API key for shared memory.
 - Model mismatch? All agents must use 384-dim `all-MiniLM-L6-v2` unless you migrate embeddings.
+- Is it *systemic* or one query? `journalctl -u sage --since "1 hour ago" | python scripts/report_recall.py`
+  — a high `empty` rate across many queries points at the index or the embedding model, a single
+  empty result is usually just a negative query behaving correctly.
+
+### "It forgot something it definitely knew"
+
+The most common memory complaint, and it is usually **not** a retrieval failure. Work down this
+list in order:
+
+**1. Was the fact superseded?** Reconciliation never deletes; it flips `status` and points
+`superseded_by` at the replacement. An LLM rewrite that dropped a qualifier looks exactly like
+amnesia.
+
+```bash
+curl -sS -H "Authorization: Bearer $SAGE_API_KEY" \
+    http://127.0.0.1:8744/api/v1/inspect > /tmp/sage.html   # read the Supersede chain section
+```
+
+```sql
+-- or directly, if you prefer psql
+SELECT f.text AS old, r.text AS replacement, f.created_at
+FROM facts f JOIN facts r ON r.id = f.superseded_by
+WHERE f.profile_id = :pid AND f.status = 'superseded'
+ORDER BY f.created_at DESC LIMIT 20;
+```
+
+**2. Was it budgeted out of the context?** A non-empty `budget.dropped` means the agent was
+handed less memory than exists.
+
+```bash
+journalctl -u sage --since "1 hour ago" | grep "context budget exceeded"
+```
+
+If this fires routinely, raise the caller's `budget_chars` or lower its `recent_messages` —
+messages are the layer that yields first.
+
+**3. Did retrieval simply miss it?** Check the recall trend (below). A falling `p50` or rising
+`empty` rate over days is drift, not a one-off.
+
+**4. Has the consolidation worker stalled?** The fact may never have been extracted. The
+inspector's *Consolidation checkpoint* section shows how far behind the worker is.
 
 ### Database full
 
