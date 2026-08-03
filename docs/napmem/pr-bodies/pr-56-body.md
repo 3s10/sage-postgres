@@ -10,15 +10,18 @@ PRs #49–#53 each explain their own change. Nothing explains the set: the merge
 
 ### `JUNIOR_DEV_TASKS_R7.md` — the checklist
 
-Ordered merge table for all eight PRs, plus the three places order actually matters:
+Ordered merge table for all nine PRs, plus the four places order actually matters:
 
 1. **#54 first** — it explains why the rest exist
-2. **#53 last of the code PRs** — #49 and #50 both edit the region it moves; the other order means resolving the same conflict twice
-3. **#55 after all code** — it documents endpoints that don't exist until #49–#51 land
+2. **#57 before #49 and #51** — hard dependency; without its grant they show 4 and 2 integration failures
+3. **#53 last of the code PRs** — #49 and #50 both edit the region it moves; the other order means resolving the same conflict twice
+4. **#55 after all code** — it documents endpoints that don't exist until #49–#51 land
+
+It also summarises **R7-S1 (#57), a P0 that is live on `main` right now**: the profile doc has never been readable or writable by the application role, and the failure is silent.
 
 Expected test totals per branch, so "did I break something?" has an answer.
 
-**Also states plainly what was not verified.** No branch has had its DB-backed tests run — every `gate_*` and every new integration test is skipped, not passing. The guide says to treat "138 passed" as *"the arithmetic is right"*, not *"this works"*, and gives the command to run properly before merging.
+**Records the verification status precisely.** Every branch has now been run against a live PostgreSQL with zero skips, and the guide carries measured per-branch totals for both the no-DB and live-DB runs, plus the one-minute container setup. It also says exactly what is *still* unverified — the `gate_*` shell tests (pgaudit, PITR, TLS all need infrastructure a bare container lacks) and the worker against a real LLM.
 
 ### `JUNIOR_DEV_FULL_GUIDE_R7.md` — the deep guide
 

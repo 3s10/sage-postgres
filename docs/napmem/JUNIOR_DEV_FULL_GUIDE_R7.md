@@ -275,15 +275,45 @@ def test_inspect_requires_auth(client, auth_headers):
 ### Before merging anything
 
 ```bash
-export SAGE_TEST_DSN="postgresql://sage_app:app@localhost/sage_test"
-export SAGE_SCHEMA_DSN="postgresql://postgres:postgres@localhost/sage_test"
-export PYTHONPATH=src
+export SAGE_TEST_DSN="postgresql://sage_app:app@127.0.0.1:55432/sage_test"
+export SAGE_SCHEMA_DSN="postgresql://postgres:postgres@127.0.0.1:55432/sage_test"
+export SAGE_DSN="$SAGE_TEST_DSN" PYTHONPATH=src
 python -m pytest tests -q
-python tests/run_all_gates.py
 ```
 
-**None of the R7 branches has had this run.** They were developed without a live PostgreSQL.
-Every `gate_*` test and every integration test in the new files is unverified.
+**`SAGE_TEST_DSN` must be the `sage_app` role, not the superuser.** Point it at `postgres` and
+every grant-related test passes vacuously. That distinction is not pedantry — it is precisely
+how R7-S1 stayed hidden through an entire phase of development.
+
+All R7 branches have now been run this way and pass with zero skips. See
+`JUNIOR_DEV_TASKS_R7.md` for the container setup and per-branch totals.
+
+The `gate_*` shell tests remain unverified: `gate_05_pgaudit_e2e` needs pgaudit in
+`shared_preload_libraries`, `gate_03_pitr_restore` needs WAL archiving, `gate_09_tls_validate`
+needs the nginx front end. Run `tests/run_all_gates.py --require-live` on the deployment host.
+
+### The lesson from R7-S1
+
+A column-scoped `GRANT` looked correct in review and in every test, and was wrong in a way only
+a real database could show:
+
+```sql
+GRANT SELECT (profile_doc, profile_doc_updated_at) ON profiles TO sage_app;
+-- then, in the application:
+SELECT profile_doc FROM profiles WHERE id = $1;
+--                                     ^^ permission denied — id was never granted
+```
+
+PostgreSQL checks column privileges against **every column a statement references**, including
+ones that never appear in the result. Three shipped code paths had been broken since Phase 3,
+silently, because the client falls back to a cache and the worker logs and continues.
+
+Two general lessons worth carrying:
+
+1. **Test as the role that will run in production.** A superuser DSN would have passed all of it.
+2. **A silent fallback hides the failure it was written to survive.** The client's
+   "degrade gracefully on profile-doc failure" path is good engineering that also meant nobody
+   noticed the endpoint had never once worked.
 
 ---
 
