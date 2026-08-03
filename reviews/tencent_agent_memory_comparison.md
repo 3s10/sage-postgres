@@ -1,7 +1,7 @@
 # Comparative review: SAGE vs TencentDB-Agent-Memory
 
 **Date:** 2026-08-02
-**Verdict:** **NO ARCHITECTURAL CHANGE REQUIRED** — 5 targeted improvements identified
+**Verdict:** **NO ARCHITECTURAL CHANGE REQUIRED** — 5 targeted improvements, plus 1 P0 defect found during verification
 **SAGE at:** `aa3ea7c` (2026-07-21)
 **Compared against:** [`TencentCloud/TencentDB-Agent-Memory`](https://github.com/TencentCloud/TencentDB-Agent-Memory) @ `main`, 2026-08-02
 **Method:** both repositories cloned and indexed with jCodeMunch-MCP; structural comparison plus targeted source reads
@@ -187,9 +187,37 @@ is true.
 | C3 | No inspection surface | [#51](https://github.com/3s10/sage-postgres/pull/51) | `feat/memory-inspect-page` | P2 |
 | C4 | No procedural memory | [#52](https://github.com/3s10/sage-postgres/pull/52) | `feat/skill-emit-experiment` | P3 (experiment) |
 | C5 | Retrieval buried in the server monolith | [#53](https://github.com/3s10/sage-postgres/pull/53) | `refactor/retrieval-module` | P3 |
+| S1 | `profiles` column grant omits `id` — Phase 3 inert | [#57](https://github.com/3s10/sage-postgres/pull/57) | `fix/profile-id-column-grant` | **P0** |
 
-Recommended merge order: **C1 → C2 → C3 → C5**, with C4 gated on its own decision criteria.
+Recommended merge order: **S1 → C1 → C2 → C3 → C5**, with C4 gated on its own decision criteria.
 C5 rebases onto whatever lands before it.
+
+### S1 was found by verification, not by reading
+
+C1–C5 came from comparing two codebases. **S1 came from running the resulting tests against a
+live PostgreSQL**, and it is the most serious item in this document.
+
+`14_napmem_grants.sql` grants `sage_app` column-scoped access to `profile_doc` but not to `id`.
+PostgreSQL checks column privileges against every column a statement references — including
+ones appearing only in a `WHERE` clause — so all three Phase 3 code paths have been failing with
+`permission denied for table profiles` since they shipped:
+
+- `GET /api/v1/profile/doc`
+- the worker's profile-doc read (`sage_consolidate.py:512`)
+- the worker's profile-doc write (`sage_consolidate.py:544`)
+
+The profile doc is injected into every agent system prompt, and the failure is silent — the
+client falls back to an empty cache, the worker logs and continues. The full suite reports
+**143 passed** on `main` against a live database with this bug present.
+
+Two observations worth keeping, both of which generalise beyond this bug:
+
+1. **The blind spot was the test role, not the test coverage.** A superuser DSN passes every
+   grant assertion vacuously. Testing as `sage_app` is what exposed it.
+2. **SAGE's isolation advantage over Tencent (§3.1) has a cost this illustrates.**
+   Database-enforced boundaries fail closed and loudly at the SQL layer rather than silently at
+   the application layer — which is the right trade — but it means grants are load-bearing
+   code and need tests of their own. `tests/test_profile_doc_grants.py` is the first of those.
 
 ### Corrected during review
 

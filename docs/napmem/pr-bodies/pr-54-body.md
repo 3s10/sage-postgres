@@ -27,6 +27,12 @@ PRs #49–#53 each explain *what* they change. None of them explains why those f
 
 **Deliberately not adopted**, with reasoning in §4.5–§5: context offload (belongs to whatever owns the context window — Hermes — not the memory store), the asset ACL model (YAGNI until multiple humans share a deployment), and **pluggable storage backends** — the moment SQLite is a supported backend, isolation has to move into application code and SAGE inherits Tencent's failure mode.
 
+## Contains a P0 found during verification
+
+§6 records **R7-S1 ([#57](https://github.com/3s10/sage-postgres/pull/57))**, which did *not* come from comparing codebases — it came from running the resulting tests against a live PostgreSQL. `14_napmem_grants.sql` grants `sage_app` column-scoped access to `profile_doc` but not `id`, and PostgreSQL checks column privileges against every referenced column including `WHERE` clauses. All three Phase 3 paths have been failing silently since they shipped, so the profile doc — injected into every agent system prompt — has never been readable or writable by the application role.
+
+The doc also draws the general lesson: the blind spot was the *test role*, not the test coverage. A superuser DSN passes every grant assertion vacuously.
+
 ## Contains a correction
 
 §6 records that an earlier draft of this review wrongly claimed `SAGE_WORKERS > 1` silently multiplies the rate limit across processes. `src/sage_mcp_server.py:79-83` already hard-fails at import, and the ceiling is documented as R3-P3 (PR #45). No PR was opened. Kept in the document so the corrected claim doesn't resurface.

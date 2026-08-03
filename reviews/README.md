@@ -4,7 +4,7 @@ Adversarial and council review documents for `3s10/sage-postgres`.
 
 | Document | Verdict | Notes |
 |:---|:---|:---|
-| `tencent_agent_memory_comparison.md` | **NO ARCH CHANGE** | vs TencentDB-Agent-Memory @ `aa3ea7c`; 5 findings → PRs #49–#53 |
+| `tencent_agent_memory_comparison.md` | **NO ARCH CHANGE** | vs TencentDB-Agent-Memory @ `aa3ea7c`; 5 findings → PRs #49–#53, plus **P0 R7-S1** (#57) found in verification |
 | `../docs/napmem/ADVERSARIAL_REVIEW.md` | **REQUEST CHANGES** | NapMem @ `bc3c2d5`; 3 critical blockers — see `FIX_PLAN.md` |
 | `../docs/napmem/SECURITY_REVIEW.md` | **2 High** | Auth rate-limit IP + worker role; 0 Critical |
 | `adversarial_review_v3.3_full_audit.md` | **REJECT** | Latest @ `c6bcf38`; jCodeMunch + dual adversarial pass |
