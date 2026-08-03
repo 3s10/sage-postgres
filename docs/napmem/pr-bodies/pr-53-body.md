@@ -42,6 +42,20 @@ A pure function that merges two ranked lists shouldn't need a database URL to be
 | `tests/test_hybrid_search.py` | One import line repointed |
 | `docs/napmem/pr-r7-c5-retrieval-module.md` | **New** — plan, move table, rationale |
 
+## Verification status
+
+**Verified against a live PostgreSQL** (pgvector/pgvector:pg16, schema via `deploy_schema.sh`):
+
+```
+full suite, no DB:    140 passed, 25 skipped
+full suite, live DB:  165 passed, 0 failed, 0 skipped
+main baseline:        143 passed
+```
+
+This is the run that matters for a refactor: the integration tests that exercise hybrid retrieval end to end — `test_hybrid_finds_keyword_fact`, `test_vector_only_misses_keyword_fact`, `test_flag_off_response_shape_unchanged_plus_score` — all pass unchanged, which is direct evidence the extraction is behaviour-preserving rather than merely type-checking.
+
+Independent of [#57](https://github.com/3s10/sage-postgres/pull/57) — verified passing both with and without that fix applied.
+
 ## How to verify (junior dev)
 
 Prove it's a move, not a rewrite — the only *additions* to the server file should be the import block:
