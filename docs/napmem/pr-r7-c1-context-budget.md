@@ -229,6 +229,24 @@ Then flip `budget_chars` to `0` and confirm `limit_chars: 0` with a visibly larg
 journalctl -u sage -f | grep "context budget exceeded"
 ```
 
+## Verification status
+
+Verified against a live PostgreSQL (pgvector/pgvector:pg16, schema deployed via
+`deploy_schema.sh`, `sage_app` granted LOGIN):
+
+| Run | Result |
+|---|---|
+| Pure unit tests, no DB | 20 passed, 5 skipped |
+| Full suite, no DB | 138 passed, 30 skipped |
+| **Full suite, live DB** | **168 passed, 0 failed, 0 skipped** |
+| `main` baseline, live DB | 143 passed |
+
+**Hard dependency on R7-S1 (PR #57).** The new `profile` layer reads `profiles`, which trips a
+pre-existing incomplete column grant — `14_napmem_grants.sql` grants
+`SELECT (profile_doc, profile_doc_updated_at)` but not `id`, and every query filters by `id`.
+Without #57 this branch shows **4 integration failures**, and `GET /api/v1/profile/doc` on
+`main` is broken for the same reason. See `docs/napmem/pr-r7-s1-profile-id-grant.md`.
+
 ## Rollback
 
 Single commit, no schema change, no migration. `git revert` restores the previous endpoint

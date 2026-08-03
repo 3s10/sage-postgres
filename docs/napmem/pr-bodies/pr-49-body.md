@@ -49,6 +49,19 @@ Default is 8000 (≈2× the client budget) because the server cap is a **backsto
 
 Nothing removed. `/profile/doc`, `/topics` and `/topics/{id}` are unchanged — the Hermes client keeps using the dedicated profile endpoint on purpose, because it TTL-caches for 600s and the worker only rewrites the doc every ~50 records.
 
+## Verification status
+
+**Verified against a live PostgreSQL** (pgvector/pgvector:pg16, schema deployed via `deploy_schema.sh`):
+
+```
+full suite, live DB:  168 passed, 0 failed, 0 skipped
+main baseline:        143 passed
+```
+
+All 5 integration tests in `test_context_budget.py` genuinely ran — no longer skipped.
+
+> **Requires [#57](https://github.com/3s10/sage-postgres/pull/57).** Without it this branch shows **4 integration failures**: the new `profile` layer reads `profiles`, which trips a pre-existing incomplete column grant (`GET /api/v1/profile/doc` is broken on `main` for the same reason). #57 is a one-line schema fix. **Merge it first.**
+
 ## How to verify (junior dev)
 
 ```powershell
@@ -56,6 +69,22 @@ git checkout feat/context-layered-budget
 $env:PYTHONPATH = "src"
 python -m pytest tests/test_context_budget.py -v   # 20 passed, 5 skipped (no DB)
 python -m pytest tests -q                          # 138 passed, 30 skipped
+```
+
+With a live database (after #57):
+
+```bash
+docker run -d --name sage-verify -e POSTGRES_PASSWORD=postgres \
+    -e POSTGRES_DB=sage_test -p 55432:5432 pgvector/pgvector:pg16
+docker cp schema sage-verify:/schema
+docker exec sage-verify bash -c \
+    "cd /schema && sed -i 's/\r$//' *.sh *.sql && bash deploy_schema.sh 'postgresql://postgres:postgres@localhost/sage_test'"
+docker exec sage-verify psql -U postgres -d sage_test -c "ALTER ROLE sage_app WITH LOGIN PASSWORD 'app';"
+
+export SAGE_TEST_DSN="postgresql://sage_app:app@127.0.0.1:55432/sage_test"
+export SAGE_SCHEMA_DSN="postgresql://postgres:postgres@127.0.0.1:55432/sage_test"
+export SAGE_DSN="$SAGE_TEST_DSN" PYTHONPATH=src
+python -m pytest tests -q                          # 168 passed
 ```
 
 Prove the cap by hand:
@@ -84,7 +113,7 @@ Single commit, no schema change, no migration. `git revert` restores the prior e
 
 ## Merge order
 
-Independent of the other R7 PRs, but **merge this before `refactor/retrieval-module`** — that PR moves these helpers into `src/sage_retrieval.py` and will rebase on top.
+**After [#57](https://github.com/3s10/sage-postgres/pull/57)** (hard dependency — 4 integration failures without it), and **before [#53](https://github.com/3s10/sage-postgres/pull/53)**, which moves these helpers into `src/sage_retrieval.py` and will rebase on top.
 
 ## Related docs
 
