@@ -59,6 +59,20 @@ High-volume, low-value-per-row. An INSERT per retrieval on the hot path buys SQL
 
 **Named ceiling:** log retention. If you need more history than journald keeps, promote the emitter to a table with a policy in `schema/08_retention.sql` — the emitter is one function and the parser is already separate.
 
+## Verification status
+
+**Verified against a live PostgreSQL** (pgvector/pgvector:pg16, schema via `deploy_schema.sh`):
+
+```
+full suite, no DB:    139 passed, 25 skipped
+full suite, live DB:  164 passed, 0 failed, 0 skipped
+main baseline:        143 passed
+```
+
+The emitter now runs against real retrievals through the API, so the round-trip test pins a format that was actually produced end to end rather than one constructed in a fixture.
+
+Independent of [#57](https://github.com/3s10/sage-postgres/pull/57) — verified passing both with and without that fix applied.
+
 ## How to verify (junior dev)
 
 ```powershell
