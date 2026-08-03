@@ -18,11 +18,15 @@ SQLITE_NAMES = {"sqlite_conn", "cursor"}
 SAFE_DB_FUNCTIONS = frozenset({
     "src/sage_db.py::set_tenant",
     # Only called with `conn` from db_transaction; sets transaction-local GUC.
-    "src/sage_mcp_server.py::_tune_hnsw_ef_search",
+    # Moved to sage_retrieval and de-underscored by R7-C5; this allowlist is
+    # keyed by file::function, so a rename here is a lint failure, not a
+    # silent pass. That is the intended behaviour — every entry is a promise
+    # that a human checked the call sites.
+    "src/sage_retrieval.py::tune_hnsw_ef_search",
     # Retrieval arms (NapMem Phase 1): only called with `conn` from a
     # db_transaction block in memory_search / memory_context.
-    "src/sage_mcp_server.py::_vector_rows",
-    "src/sage_mcp_server.py::_keyword_rows",
+    "src/sage_retrieval.py::vector_rows",
+    "src/sage_retrieval.py::keyword_rows",
 })
 
 # Files exempt from the lexical check because they use a different (audited)

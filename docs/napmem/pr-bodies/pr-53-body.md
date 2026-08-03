@@ -26,6 +26,14 @@ A pure function that merges two ranked lists shouldn't need a database URL to be
 
 `_validate_search_embedding` **stayed** — it raises `HTTPException`, so it's an HTTP concern, and moving it would drag FastAPI into a module whose whole point is not needing the server.
 
+## The allowlist moves with the code
+
+`scripts/lint_tenant_boundary.py` permits raw `conn.fetch()` only inside `async with db_transaction(...)`. The retrieval arms receive `conn` as a parameter, so the lexical checker can't see the caller's transaction — they sit in `SAFE_DB_FUNCTIONS`, keyed by `file::function`. Moving and de-underscoring them invalidated all three keys and CI's `Tenant boundary lint` step failed with three "outside tenant transaction" findings.
+
+**That's the lint working.** Each entry is a promise a human checked the call sites; a move that silently kept its exemption is the dangerous outcome. Keys re-pointed at `src/sage_retrieval.py::{vector_rows,keyword_rows,tune_hnsw_ef_search}`.
+
+Worth knowing: the linter resolves paths relative to the working directory, so running it from anywhere but the repo root scans nothing and exits 0. Run it as CI does — `python3 scripts/lint_tenant_boundary.py` from the repo root.
+
 ## Two things worth a look in review
 
 **The aliased import.** `sage_mcp_server` does `from sage_retrieval import rrf_merge as _rrf_merge, ...` rather than renaming ~20 call sites. Renaming would bury the actual change — a file move — under churn and make the diff unreviewable for "did anything change besides location?" `TestReExportIdentity` asserts each alias **is the same object** as its extracted function, so they can't silently diverge.

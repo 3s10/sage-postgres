@@ -35,8 +35,31 @@ A pure function that merges two ranked lists should not need a database URL to b
 | `src/sage_retrieval.py` | **New** — the two arms, their fusion, and the flags that gate them |
 | `src/sage_mcp_server.py` | Imports from `sage_retrieval`, aliased to the original private names |
 | `src/sage_mcp_server.py` | **Deletes** `_search_hit` — dead code, see below |
+| `scripts/lint_tenant_boundary.py` | Re-point `SAFE_DB_FUNCTIONS` at the new module paths |
 | `tests/test_retrieval_module.py` | **New** — 22 tests incl. a subprocess env-free import check |
 | `tests/test_hybrid_search.py` | `TestRrfMerge` now imports from `sage_retrieval` |
+
+### The tenant-boundary allowlist has to move with the code
+
+`scripts/lint_tenant_boundary.py` permits raw `conn.fetch()` / `conn.execute()` only inside an
+`async with db_transaction(...)` block. The retrieval arms take a `conn` as a parameter, so the
+lexical checker cannot see the caller's transaction — they are listed in `SAFE_DB_FUNCTIONS`,
+which is keyed by `file::function`:
+
+```python
+"src/sage_mcp_server.py::_vector_rows"   →   "src/sage_retrieval.py::vector_rows"
+"src/sage_mcp_server.py::_keyword_rows"  →   "src/sage_retrieval.py::keyword_rows"
+"src/sage_mcp_server.py::_tune_hnsw_ef_search" → "src/sage_retrieval.py::tune_hnsw_ef_search"
+```
+
+Moving and de-underscoring those functions invalidated all three keys, so CI's
+`Tenant boundary lint` step failed with three "outside tenant transaction" findings.
+
+**This is the lint behaving correctly.** Each allowlist entry is a promise that a human checked
+the call sites; a move that silently kept its exemption would be the dangerous outcome. The
+failure mode to note is that the linter resolves paths relative to the working directory — run
+it from anywhere but the repo root and it scans nothing and exits 0. Always run it as
+`python3 scripts/lint_tenant_boundary.py` from the repo root, exactly as CI does.
 
 **This is a move, not a rewrite.** Function bodies are unchanged except for expanded docstrings.
 No behaviour change, no schema change, no API change.
