@@ -47,6 +47,20 @@ Topic titles and record text are **model-authored and unconstrained**. A title w
 
 No server, worker or schema change.
 
+## Verification status
+
+**Verified against a live PostgreSQL** (pgvector/pgvector:pg16, schema via `deploy_schema.sh`):
+
+```
+full suite, no DB:    141 passed, 25 skipped
+full suite, live DB:  166 passed, 0 failed, 0 skipped
+main baseline:        143 passed
+```
+
+No integration tests here by design — the script's value can only be judged by running the dry run against *your* data, which is the decision criteria below.
+
+Independent of [#57](https://github.com/3s10/sage-postgres/pull/57) — verified passing both with and without that fix applied.
+
 ## How to verify (junior dev)
 
 ```powershell
