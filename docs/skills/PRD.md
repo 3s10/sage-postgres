@@ -69,7 +69,7 @@ Three consequences, all non-negotiable:
 2. **Skills are never assembled from raw conversation text.** A skill's steps must derive from already-extracted, already-reconciled `instruction` records, each of which carries `source_message_ids`. That keeps the PII guard and the reconciliation lifecycle in the path and gives every step a traceable origin.
 3. **An active skill must be diffable and revocable.** Versioning exists so that "what changed and when" is answerable, and so a bad revision can be rolled back to a known-good one without losing history.
 
-The second-order risk is subtler: a skill that is *correct but over-triggered* is also harmful, because it consumes context on turns where it is irrelevant. That is what makes trigger precision a first-class metric (§4) rather than a detail.
+The second-order risk is subtler: a skill that is *correct but over-triggered* is also harmful, because it consumes context on turns where it is irrelevant — and it does so on **every** turn, indefinitely. That is what makes trigger precision a first-class metric (§5) and cost control a first-class requirement (§9), rather than details.
 
 ---
 
@@ -109,6 +109,13 @@ Baselines captured in Phase S0; final comparison in S5.
 | **`prefetch` p95 latency** | Existing client harness | No regression (±10%) |
 | **Steps with provenance** | Fraction of active-skill steps linking to a record id | 100% |
 | **Worker cycle time** | Existing worker logs, before vs after the extraction stage | +≤ 25% |
+| **Extraction cost** | `skill stage=extract` lines, tokens/day/profile (§9.2) | ≤ 25,000/day (hard cap, §9.1) |
+| **Delivery cost** | `skill stage=deliver` lines, est_tok/day (§9.2) | ≤ 30,000/day |
+| **Total cost** | extraction + delivery | ≤ 50,000/day — above this, §9.5 stop rule applies |
+| **Promotion rate** | promoted ÷ proposed, rolling 30 days | ≥ 20% — below this is a stop, not a tuning problem |
+| **Skills never activating** | activations = 0 over 14 days | 0 such skills (retire them) |
+| **Skills over-firing** | activation on > 50% of turns | 0 such skills |
+| **Budget self-disables** | `budget hits` in `report_skills.py` | 0 |
 
 Two of these deserve comment. **Trigger precision is weighted above recall** because a skill that fires on an irrelevant turn costs context and can mislead, whereas one that fails to fire leaves the agent exactly where it is today. And **"unreviewed skills delivered" is binary, not a rate** — any non-zero value is a P0, not a regression.
 
@@ -127,14 +134,91 @@ Two of these deserve comment. **Trigger precision is weighted above recall** bec
 
 ## 7. Kill criteria (evaluate at the end of S0)
 
-**Do not start S1 unless all four hold.** Abandoning here is a good outcome, not a failed project — the finding is worth more than unused machinery.
+**Do not start S1 unless all six hold.** Abandoning here is a good outcome, not a failed
+project — the finding is worth more than unused machinery.
 
-1. Running `scripts/export_skills.py --profile <uuid>` over real data proposes **≥ 3 candidate skills** that a human would keep.
-2. At least one proposed skill reads as a **coherent ordered procedure**, not a bag of assertions.
-3. The gap between the script's output and something genuinely useful is **structural** (needs ordering, versioning, review, or selective delivery) rather than cosmetic. If a better prompt fixes it, fix the prompt and stop.
-4. There is at least one concrete instance, findable in the episodic store, of a procedure being **re-derived across sessions** — evidence the problem is real for this deployment and not theoretical.
+### 7.0 Pre-registration (do this before generating any output)
 
-If (1) or (2) fails, the honest conclusion is *"SAGE's instruction records are too fragmented to project into skills without an LLM authoring pass"* — which R-2 forbids. Record it in the comparison review and close.
+Kill criteria that are scored after seeing the results are decoration; it is too easy to
+rationalise a borderline skill into the "keep" column. So, **in this order**:
+
+1. Write the scoring rubric into `docs/skills/baseline.md` and commit it.
+2. Only then run the exporter.
+3. Score without re-reading the rubric's thresholds.
+
+The rubric is a fixed 1–5 scale, and a "keep" is **≥ 4**:
+
+| Score | Meaning |
+|---|---|
+| 5 | I would follow these steps as written, in this order, with no edits |
+| 4 | Useful; needs at most a wording tweak |
+| 3 | Right subject, wrong content or order — would need rewriting |
+| 2 | A list of related assertions, not a procedure |
+| 1 | Incoherent or wrong |
+
+**Score blind to source.** Interleave the LLM-proposed orderings with the negative controls
+from §7.5 and shuffle before scoring, so the scorer does not know which is which.
+
+### 7.1 Volume
+
+≥ **3** proposed skills score ≥ 4, out of **at most 12** proposed. If the exporter proposes 40
+and 3 are good, that is a 7.5% hit rate and a review burden that fails R-8 — **that is a stop**,
+not a pass. Record both numerator and denominator.
+
+### 7.2 Coherence
+
+≥ **1** proposed skill scores **5** — followable as written, no edits. If the ceiling across
+every proposal is 4, the output is "useful notes", which `instruction` retrieval already
+provides.
+
+### 7.3 The gap is structural
+
+For each skill scoring 3, record which single change would move it to ≥ 4, choosing from:
+`ordering` · `selection` · `wording` · `missing-step` · `nothing-would`.
+
+**Pass requires that `wording` is not the modal answer.** If most near-misses are wording
+problems, the fix is a better extraction prompt in `export_skills.py`, not a subsystem —
+make that change and stop.
+
+### 7.4 The problem is real here
+
+≥ **3 distinct occasions in the last 30 days** where a procedure was re-derived across
+sessions, each cited by `message_id` in `baseline.md`. One anecdote is not evidence, and
+"I'm sure it happens" is not either. If you cannot find three by searching the episodic store,
+the problem is not yet costly enough to justify 9–13 days.
+
+### 7.5 Negative control — extraction must beat doing nothing
+
+This is the criterion most likely to kill the project, and the one that makes the rest
+falsifiable.
+
+For every proposed skill, also generate two controls over the *same* record set:
+
+- **C1 — shuffled:** the same records in random order.
+- **C2 — recency:** the same records ordered by `created_at`, no LLM involved.
+
+Score all three blind. **Pass requires the LLM ordering to beat both controls by ≥ 1.0 mean
+points** across the proposal set.
+
+If C2 ties the LLM ordering, then ordering by recency is the whole feature and it costs zero
+tokens — ship a 20-line change to `export_skills.py` and close this project. If C1 ties it,
+order does not matter for this content, which means these are not procedures.
+
+### 7.6 The cost is bearable
+
+Estimate the steady-state token cost from the S0 run (§9.2 gives the method). **Pass requires
+projected extraction cost ≤ 25,000 tokens/day** at current conversation volume. Above that,
+either reduce cadence or stop — memory that costs more than it saves is not a feature.
+
+### If it fails
+
+Record the outcome in `reviews/tencent_agent_memory_comparison.md` and close. The likely
+finding — *"SAGE's instruction records are too fragmented to project into skills without an LLM
+authoring pass"* — is one R-2 forbids, so it closes the project rather than motivating a
+workaround.
+
+**S0 is also time-boxed: if it exceeds 2 days, stop and treat that as a failure signal.** A
+premise that takes longer than that to evidence is not a premise you should spend 9–13 days on.
 
 ## 8. Design sketch (non-binding; S1 owns the details)
 
@@ -198,7 +282,110 @@ Only `status='active'` skills are eligible, and only when the caller's `SAGE_SKI
 
 ---
 
-## 9. Assumptions (correct these before S1 starts)
+## 9. Knowing whether it works — and not paying for it when it doesn't
+
+Everything in this project spends tokens twice: once in the worker to extract, and again on
+**every agent turn** to deliver. Delivery is the expensive one, because it recurs. A skills
+layer that is present but useless is the worst outcome in this document — it costs on every
+turn, forever, and looks fine.
+
+So the system must (a) report what it costs, (b) report signals that distinguish working from
+merely running, and (c) **stop spending on its own** when it exceeds a budget. All three are
+requirements, not nice-to-haves, and they land in the same phase as the thing they measure.
+
+### 9.1 Fail-closed token budget
+
+`SAGE_SKILL_TOKEN_BUDGET_DAILY` (default **25,000**) caps extraction tokens per profile per UTC
+day. The counter lives on `consolidation_state` (two added columns: the day, and the running
+total), so it is transactional with the work it accounts for and survives restarts.
+
+On exceed, the extraction stage **disables itself for the rest of the day** and logs at
+WARNING. It does not skip one track and carry on; it stops. The default is deliberately low —
+low enough that a runaway is capped before it matters, and raising it is a conscious act.
+
+`SAGE_SKILL_TIER=off` remains the master switch for delivery and is independent of this budget.
+There is no configuration in which extraction runs unmetered.
+
+### 9.2 Token accounting
+
+Both stages emit one flat `key=value` line, in the same shape as R7-C2's recall telemetry, for
+the same reasons — it survives journald, `docker logs` and plain files identically, and parses
+with one regex:
+
+```
+skill stage=extract profile=<id> tracks=4 proposed=1 rejected=3 prompt_tok=2210 completion_tok=180 day_total=6430 budget=25000
+skill stage=deliver  skill_id=<id> name=grc-pipeline chars=740 est_tok=185 layer_dropped=0
+```
+
+`est_tok` is `chars/4` — an estimate, and labelled as one. The server has no tokenizer and must
+not load one (the same call R7-C1 made for `budget_chars`). It is consistently wrong in the same
+direction, which is all a trend needs.
+
+`scripts/report_skills.py` aggregates the stream, mirroring `report_recall.py`:
+
+```
+$ journalctl -u sage --since '7 days ago' | python scripts/report_skills.py
+
+EXTRACTION          tokens/day   proposed   rejected   budget hits
+  last 7 days            4,120        1.4        3.1             0
+
+DELIVERY          activations   est_tok/day   % of turns
+  grc-pipeline            118         21,830        61%   <-- over-firing (§9.4)
+  release-check            12          2,140         6%
+  openscan-trays            0              0         0%   <-- never fires (§9.4)
+
+TOTAL est_tok/day: 28,090
+```
+
+### 9.3 What "working" means, stated honestly
+
+**Per-turn usefulness is not measurable.** There is no signal that says "this skill helped on
+this turn" without a human labelling every turn, and building a proxy for it would be inventing
+a metric to feel measured. This document will not pretend otherwise.
+
+What *is* measurable, and what we use instead:
+
+| Question | Signal | Where |
+|---|---|---|
+| Is extraction producing anything worth keeping? | promotion rate: promoted ÷ proposed | `report_skills.py` |
+| Are the triggers any good? | precision/recall on the S0 labelled set | S4 acceptance, re-run in S5 |
+| Does it hurt existing retrieval? | hit@5 on the golden set, skills on vs off | S5 |
+| Is any individual skill earning its cost? | activations and est_tok/day per skill | `report_skills.py` |
+| What is it costing in total? | est_tok/day, extraction + delivery | `report_skills.py` |
+
+The honest summary: we can prove it is **not** working, and we can prove it is **not harming**
+retrieval, and we can price it exactly. We cannot prove per-turn benefit, and any claim to have
+done so should be distrusted.
+
+### 9.4 Failure signatures — read this table when something feels off
+
+Each row is a pattern in `report_skills.py` output, what it means, and what to do. These are the
+"something failed" alarms, in one place.
+
+| Signature | Means | Do |
+|---|---|---|
+| `proposed=0` for 7 consecutive days | Extraction finds nothing; no track reaches `MIN_INSTRUCTIONS` | Check instruction volume. If genuinely zero, **turn extraction off** — it is spending tokens for nothing |
+| `budget hits > 0` | Daily cap reached; stage self-disabled | Investigate *before* raising the cap. A jump usually means track churn, not more knowledge |
+| Draft queue at cap (R-8) for > 7 days | Review is not happening | Either review, or set `SAGE_SKILL_EXTRACT=off`. Proposing drafts nobody reads is pure waste |
+| Promotion rate < 20% over 20+ proposals | Extraction quality is poor | Stop. This is the S0 kill criteria failing late — revisit §7.1 with real data |
+| A skill with **0 activations in 14 days** | Trigger too narrow, or the skill is irrelevant | Retire it. It costs review attention and clutters the report |
+| A skill activating on **> 50% of turns** | Trigger too broad (R-3) | Narrow the triggers or retire. This is the top token-waster |
+| Delivery `est_tok/day` > extraction `est_tok/day` × 10 | Delivery dominates cost | Expected — but check it against value. Two or three skills firing constantly can outspend the entire worker |
+| `layer_dropped > 0` regularly | Skills are being budgeted out (R7-C1) | The layer is not fitting. Raise `budget_chars` deliberately or retire skills — do not ignore it |
+| hit@5 down > 3% with skills on | Skills are crowding out facts | `SAGE_SKILL_TIER=off` immediately; this is a regression, not a trade-off |
+| Total `est_tok/day` > 50,000 | Cost has outgrown the benefit case | Retire the lowest-activation skills first, then reconsider the project |
+
+### 9.5 The stop rule
+
+**If, 30 days after S4 ships, the promotion rate is below 20% or total `est_tok/day` exceeds
+50,000 with no skill scoring above 4 on re-review: set both flags to `off` and retire the
+subsystem.** Leave the schema in place — it holds data and costs nothing idle.
+
+Writing this rule down now, before anyone is invested, is the point. A subsystem that quietly
+costs tokens forever because nobody scheduled the decision to remove it is the specific failure
+this section exists to prevent.
+
+## 10. Assumptions (correct these before S1 starts)
 
 1. Hermes' plugin manifest (`client/hermes/plugin.yaml`) declares skills **statically** as a list of files, so a dropped file needs an agent restart to load. This PRD therefore delivers skills through `/memory/context` rather than the file-drop path — dynamic, no restart, and budget-governed. **Verify** the Hermes side accepts skill-shaped content in the prefetch block before S4.
 2. The consolidation worker has spare cycle budget for one more LLM call per topic track per cycle.
@@ -206,14 +393,14 @@ Only `status='active'` skills are eligible, and only when the caller's `SAGE_SKI
 4. `instruction` records are the right substrate. If S0 shows procedures mostly live in `event` or `fact` records instead, S2's input set changes and the estimates move.
 5. R7's `budget_chars` default (8000) leaves room for a skills layer. If S4 shows it does not, raising the default is a one-line change but needs its own no-regression check.
 
-## 10. Open questions
+## 11. Open questions
 
 1. **Does a skill belong to a topic track, or can it span tracks?** The sketch assumes one track per skill because that grouping already exists. A cross-track procedure ("release checklist" touching three tracks) may not fit. S1 decides; if it does not fit, `source_track` becomes a nullable array.
 2. **What promotes a skill's version?** Editing steps clearly does. Does editing only triggers? Proposal: yes, since triggers change behaviour — but it makes versions churn.
 3. **Should retired skills stay retrievable by explicit id?** Facts do (`superseded_by` chains are readable). Consistency says yes.
 4. **Is `MIN_INSTRUCTIONS = 3` right?** Inherited from R7-C4 with no evidence. S0 produces the data to set it.
 
-## 11. Document map
+## 12. Document map
 
 | File | Contents |
 |---|---|

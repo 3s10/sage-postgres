@@ -10,7 +10,7 @@ criteria.
 
 | Phase | Name | Touches | Risk | New schema | Spec |
 |---|---|---|---|---|---|
-| **S0** | Measure & decide | `docs/skills/baseline.md` only | None (read-only) | none | `s0_baseline.md` |
+| **S0** | Measure & decide (time-boxed 2d) | `docs/skills/baseline.md` only | None (read-only) | none | `s0_baseline.md` |
 | S1 | Store + lifecycle | `schema/16_skills.sql`, endpoints | Low | `16_skills.sql` | `s1_store.md` |
 | S2 | Extraction (drafts only) | `sage_consolidate.py` | Medium | none | `s2_extraction.md` |
 | S3 | Review path | `scripts/skill_review.py` | Low | none | `s3_review.md` |
@@ -52,23 +52,33 @@ S0 ──(kill criteria pass)──> S1 ──> S2 ──> S3 ──> S4 ──>
 ### S0 — Measure & decide (read-only)
 
 **Deliverable:** `docs/skills/baseline.md`, and a go/no-go recorded against PRD §7.
+**Time-boxed to 2 days.** Exceeding the box is itself a failure signal (PRD §7).
 
-1. Run the R7-C4 exporter dry-run over every profile:
-   `python scripts/export_skills.py --all-profiles` (writes nothing).
-2. For each proposed skill, record: track title, instruction count, and a 1–5 usefulness score.
-3. Label rejections with a reason from a fixed taxonomy: *not a procedure*, *wrong ordering*,
-   *incomplete*, *too generic*, *duplicate of an existing skill*.
-4. Grep the episodic store for evidence of a procedure being re-derived across sessions
-   (PRD §7.4). One concrete instance is enough; zero is a stop.
-5. Build the **labelled trigger set**: 60 turns from real history, 30 that should activate a
-   proposed skill and 30 that should not. This set is the only thing that makes R-3 and the
-   §5 trigger metrics measurable, and it must be built now, before anyone has an opinion to
-   defend.
+Order matters here — steps 1 and 2 must be committed before step 3 runs.
 
-**Exit:** PRD §7 criteria evaluated in writing. If any fails, record the finding in
-`reviews/tencent_agent_memory_comparison.md` and close the project.
+1. **Pre-register.** Write the PRD §7.0 rubric and all six thresholds into `baseline.md` and
+   commit. Scoring a rubric you wrote after seeing the output is not scoring.
+2. **Build the labelled trigger set:** 60 turns from real history, 30 that should activate a
+   proposed skill and 30 that should not. Build it now, before anyone has a proposal to
+   defend. It is the only thing that makes R-3 and the §5 trigger metrics measurable, and it
+   is reused unchanged in S4 and S5.
+3. **Generate proposals:** `python scripts/export_skills.py --all-profiles` (writes nothing).
+   Record the denominator — how many were proposed — not just the keepers (PRD §7.1).
+4. **Generate the negative controls** (PRD §7.5) over the same record sets: C1 shuffled order,
+   C2 `created_at` order. No LLM for either.
+5. **Score blind.** Interleave proposals with C1 and C2, shuffle, strip any marker of origin,
+   then score 1–5. If the scorer can tell which is which, the comparison is worthless.
+6. **Record near-miss causes** for everything scoring 3, from the fixed set
+   `ordering | selection | wording | missing-step | nothing-would` (PRD §7.3).
+7. **Find the re-derivation evidence:** ≥ 3 occasions in 30 days, each cited by `message_id`
+   (PRD §7.4). Search the episodic store; do not rely on recollection.
+8. **Estimate steady-state cost** (PRD §7.6): tokens consumed by the S0 run ÷ tracks processed,
+   projected at current conversation volume. Write the arithmetic down, not just the result.
 
-**Est.** 0.5–1 day.
+**Exit:** all six PRD §7 criteria evaluated in writing, each with its number. If any fails,
+record the finding in `reviews/tencent_agent_memory_comparison.md` and close the project.
+
+**Est.** 1–2 days.
 
 ### S1 — Store + lifecycle
 
@@ -93,6 +103,10 @@ S0 ──(kill criteria pass)──> S1 ──> S2 ──> S3 ──> S4 ──>
 - Validator rejects: unknown id, non-`instruction` type, non-`active` status, wrong profile,
   or any step whose text differs from its cited record.
 - Per-cycle cap; stops proposing when outstanding drafts for a profile reach the cap (R-8).
+- **Token budget and accounting ship in this phase, not later** (PRD §9.1–9.2):
+  `SAGE_SKILL_TOKEN_BUDGET_DAILY` (default 25,000), counter columns on `consolidation_state`
+  updated in the same transaction as the work, self-disable on exceed, and the
+  `skill stage=extract …` log line.
 
 **Acceptance:**
 - A test proves the worker **cannot** write `status='active'` — assert on the code path, not
@@ -100,9 +114,13 @@ S0 ──(kill criteria pass)──> S1 ──> S2 ──> S3 ──> S4 ──>
 - A test feeds the extractor a hostile LLM response (invented step text, foreign record id,
   superseded record) and asserts every case is rejected.
 - Draft cap applies back-pressure and logs when it engages.
+- **A test drives the token counter past the budget and asserts the stage stops** and logs at
+  WARNING. Fail-closed is a tested behaviour, not an intention.
+- **The counter survives a mid-cycle crash** — it is written in the same transaction as the
+  work it accounts for, so a test that kills between batches must not lose or double-count.
 - Worker cycle time within +25% of the S0 measurement.
 
-**Est.** 3–4 days.
+**Est.** 3–4 days (was 3–4 before instrumentation; budgeting is ~0.5 day of it).
 
 ### S3 — Review path
 
@@ -128,6 +146,9 @@ S0 ──(kill criteria pass)──> S1 ──> S2 ──> S3 ──> S4 ──>
 - Budgeted by existing `_fit_items` — whole skills only, drops counted in `budget.dropped`.
 - Client: `SAGE_SKILL_TIER=off|passive` in `sage.env`, default `off`.
 
+- **Delivery accounting ships here**: the `skill stage=deliver …` log line per activation, and
+  `scripts/report_skills.py` (PRD §9.2), mirroring `report_recall.py`.
+
 **Acceptance:**
 - With `SAGE_SKILL_TIER=off`, the response is byte-identical to today's.
 - No `draft` or `retired` skill ever appears in a response (test asserts directly).
@@ -135,14 +156,23 @@ S0 ──(kill criteria pass)──> S1 ──> S2 ──> S3 ──> S4 ──>
 - hit@5 on the golden set within ±3% of the post-R7 baseline.
 - `prefetch` p95 within ±10%.
 - Skills-layer context cost ≤ 1,200 chars p95.
+- **`report_skills.py` produces the §9.2 table from a real log stream**, and an
+  emitter↔parser round-trip test pins the line format — the R7-C2 lesson: change the format
+  without the regex and you get empty reports, not an error.
+- **Every §9.4 failure signature is reproducible**: a test or a documented manual recipe
+  demonstrates each alarm firing. An alarm nobody has seen fire is not an alarm.
 
 **Est.** 2–3 days.
 
 ### S5 — Verify vs S0
 
 - Re-run the golden set and the labelled trigger set; write `docs/skills/results.md`.
-- Report every §5 metric with its S0 baseline beside it.
+- Report every §5 metric with its S0 baseline beside it — **including the cost metrics**.
+- Run the golden set **with skills on and off** and report both. If on is not better than off,
+  say so plainly; that is the result, not a tuning opportunity.
 - Explicitly confirm the binary invariant: zero unreviewed skills delivered.
+- **Schedule the §9.5 stop-rule review for 30 days out.** Put it in the calendar, not in a
+  document. The failure this guards against is nobody remembering to ask.
 
 **Est.** 1 day.
 
@@ -154,8 +184,25 @@ S0 ──(kill criteria pass)──> S1 ──> S2 ──> S3 ──> S4 ──>
 - **Client rollout:** one agent, watch 24h, then the rest — same as NapMem Phase 4.
 - **Feature flags:**
   - `SAGE_SKILL_EXTRACT=off|on` (worker, S2)
+  - `SAGE_SKILL_TOKEN_BUDGET_DAILY` (worker, S2, default `25000`) — fail-closed cap
   - `SAGE_SKILL_TIER=off|passive` (client, S4)
-  - Both default `off`. The system is inert until someone opts in.
+  - Both flags default `off`. The system is inert until someone opts in, and metered the
+    moment they do — there is no configuration in which extraction runs unbudgeted.
+
+## Cost gates between phases
+
+Do not proceed past a phase whose cost gate is unmet. These exist so the project cannot become
+expensive without someone deciding it should.
+
+| Gate | Before starting | Check |
+|---|---|---|
+| G1 | S1 | S0's projected extraction cost ≤ 25,000 tok/day (PRD §7.6) |
+| G2 | S3 | S2 has run 7 days with `budget hits = 0` and a real proposal rate |
+| G3 | S4 | Promotion rate ≥ 20% over ≥ 10 proposals — deliver only what review accepts |
+| G4 | keep running | 30 days post-S4, PRD §9.5 stop rule evaluated and recorded |
+
+G3 is the important one. Delivering skills before the review loop has demonstrated it accepts
+anything means paying per-turn delivery costs for content that may all get rejected.
 
 ## Rollback per phase
 
@@ -174,13 +221,13 @@ data — consistent with how `facts` and `topic_tracks` already behave.
 
 | Phase | Est. |
 |---|---|
-| S0 | 0.5–1 day |
+| S0 | 1–2 days (hard time-box) |
 | S1 | 1–2 days |
 | S2 | 3–4 days |
 | S3 | 1–2 days |
 | S4 | 2–3 days |
 | S5 | 1 day |
-| **Total** | **9–13 days**, of which S0 is the only one that must happen |
+| **Total** | **10–14 days**, of which S0 (1–2 days) is the only one that must happen |
 
 ## Definition of done
 
@@ -195,14 +242,17 @@ data — consistent with how `facts` and `topic_tracks` already behave.
 
 ## What would make this project a failure
 
-Worth stating plainly, because the failure modes here are quieter than usual:
+Worth stating plainly, because the failure modes here are quieter than usual — and each one is
+paired with the signal that surfaces it, so none of them can fail silently:
 
-1. **An unreviewed skill reaching a model.** Not a bug to fix and move on from — it means the
-   invariant the whole design rests on did not hold, and the review gate needs rebuilding
-   before anything else proceeds.
-2. **A skill containing steps no record ever asserted.** Means R-2's validator failed and the
-   LLM is authoring procedure text.
-3. **Drafts accumulating unreviewed.** Means the review loop is too costly, and back-pressure
-   (R-8) is masking rather than solving it.
-4. **Shipping S1–S4 and never turning the flags on.** The most likely failure, and the reason
-   S0 exists.
+| Failure | How you find out |
+|---|---|
+| **An unreviewed skill reaches a model.** The invariant the whole design rests on did not hold. | S4 test asserts directly; §5 tracks it as a binary. Any non-zero value is a P0, not a regression |
+| **A skill contains steps no record asserted.** R-2's validator failed and the LLM is authoring procedure text. | S2 hostile-response test; every step carries a record id, so a step without one is detectable by query |
+| **Drafts accumulate unreviewed.** The review loop costs more than it returns. | §9.4 row: draft queue at cap > 7 days. Back-pressure makes it visible instead of unbounded |
+| **A skill fires constantly and helps nothing.** The expensive one — it costs on every turn, forever. | §9.4 rows: >50% activation, and est_tok/day per skill in `report_skills.py` |
+| **Cost creeps past the benefit case.** | §9.1 fail-closed budget stops extraction automatically; §9.5 stop rule forces the delivery decision at 30 days |
+| **Shipping S1–S4 and never turning the flags on.** The most likely failure. | G4 and the scheduled §9.5 review; both flags default `off`, so "never enabled" is the visible default state, not a hidden one |
+
+The through-line: **every failure above has a number attached and a place that number appears.**
+If a failure mode is ever added to this list without one, it does not belong in the plan.
