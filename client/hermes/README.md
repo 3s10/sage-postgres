@@ -96,12 +96,15 @@ The `sage-memory` CLI is for manual store/search. For **automatic**
 turn-by-turn memory ingestion by Hermes, use the MemoryProvider plugin:
 
 ```bash
-# After running install_connector.sh above:
+# Linux/macOS: copy plugin to Hermes plugins dir, or use install script in memory_provider/
+# Windows:
+powershell -File client/hermes/memory_provider/install_memory_provider.ps1
 hermes config set memory.provider sage-postgres
-# Or edit ~/.hermes/config.yaml directly:
-#   memory:
-#     provider: sage-postgres
 ```
+
+**Credentials:** `~/.hermes/sage.env` (Unix mode **600**; on Windows restrict with `icacls`).
+Required keys: `SAGE_BASE_URL`, `SAGE_API_KEY`, `SAGE_AGENT_ID`. Optional:
+`SAGE_CA_CERT` (self-signed TLS), `SAGE_TOOL_TIER=full` (memory tools).
 
 **What it does:**
 - `prefetch()` — searches SAGE for relevant context before each turn
