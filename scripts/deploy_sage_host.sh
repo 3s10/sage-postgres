@@ -1,5 +1,5 @@
 #!/bin/bash
-# deploy_sage_host.sh — standard deploy for the SAGE host (tristen-MS-7A74).
+# deploy_sage_host.sh — standard deploy for the SAGE host (<SAGE-HOST>).
 # Run ON the host as the sage user:  bash scripts/deploy_sage_host.sh
 #
 # Order matters: schema BEFORE restart — new server code references columns

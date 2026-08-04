@@ -65,7 +65,7 @@ Phase 1 results above **remain valid** — review targets Phases 2–4 rollout r
 
 **Client rollout (complete 2026-07-19):**
 - Windows Hermes (Tristen-Mini): installed via `install_memory_provider.ps1`; `memory.provider: sage-postgres` confirmed; live E2E prefetch verified against the deployed server.
-- Linux Hermes (tristen-MS-7A74): installed via `install_connector.sh` at `1c9dcd0` (A2A); `sage-postgres` was missing from `plugins.memory` in config.yaml — added, `hermes-gateway.service` restarted, provider now `active` in the default profile.
+- Linux Hermes (<SAGE-HOST>): installed via `install_connector.sh` at `1c9dcd0` (A2A); `sage-postgres` was missing from `plugins.memory` in config.yaml — added, `hermes-gateway.service` restarted, provider now `active` in the default profile.
 - ~~Open item: infrastructure-admin profile~~ → resolved 2026-07-19: profile config mirrors default; `sage-postgres` active (the `hermes memory status` "NOT installed ✗" is a display quirk — the command's hardcoded plugin list predates custom plugins; both profiles show it).
 - `/api/v1/stats` landed @ `2b8fe35` (fixed embeddings table name; DB size labeled database-wide).
 

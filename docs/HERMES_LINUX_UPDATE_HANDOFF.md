@@ -167,7 +167,7 @@ Every `ok` column in `verify_schema.sql` must be `t`. If deploy fails, **stop** 
 If `~/.config/systemd/user/sage-mcp.service` exists, ensure `ExecStart` uses loopback:
 
 ```ini
-ExecStart=/home/tristen/sage-postgres/.venv/bin/uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744 --workers 1
+ExecStart=/home/<USER>/sage-postgres/.venv/bin/uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744 --workers 1
 ```
 
 Then:
@@ -275,7 +275,7 @@ SAGE_AGENT_ID=hermes
 SAGE_BASE_URL=https://<sage-host-or-lan-ip>:8743
 SAGE_API_KEY=<existing shared key>
 SAGE_AGENT_ID=hermes
-SAGE_CA_CERT=/home/tristen/.hermes/certs/sage-mcp.crt
+SAGE_CA_CERT=/home/<USER>/.hermes/certs/sage-mcp.crt
 ```
 
 ### Enable automatic turn-by-turn memory (MemoryProvider)
