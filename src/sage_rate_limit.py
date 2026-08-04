@@ -52,11 +52,14 @@ async def _memory_count(key: str) -> int:
         return len(window)
 
 
-async def _memory_admit(key: str) -> None:
+async def _memory_check_and_admit(key: str, limit: int, *, detail: str) -> None:
+    """Atomic check+admit under the process lock (R9: closes TOCTOU)."""
     now = time.time()
     async with _memory_lock:
         window = _memory_windows.setdefault(key, deque())
         _expire(window, now)
+        if len(window) >= limit:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
         window.append(now)
         _maybe_sweep_memory(now)
 
@@ -75,7 +78,6 @@ async def _postgres_count(conn: asyncpg.Connection, key: str) -> int:
 
 
 async def _postgres_admit(conn: asyncpg.Connection, key: str) -> None:
-    # ponytail: per-bucket delete keeps write amplification bounded vs global vacuum
     await conn.execute(
         """
         DELETE FROM rate_limit_hits
@@ -87,6 +89,36 @@ async def _postgres_admit(conn: asyncpg.Connection, key: str) -> None:
         "INSERT INTO rate_limit_hits (bucket_key) VALUES ($1)",
         key,
     )
+
+
+async def _postgres_check_and_admit(
+    conn: asyncpg.Connection, key: str, limit: int, *, detail: str
+) -> None:
+    """Single-transaction check+insert (R9: closes TOCTOU under postgres backend)."""
+    async with conn.transaction():
+        await conn.execute(
+            """
+            DELETE FROM rate_limit_hits
+            WHERE bucket_key = $1 AND hit_at < NOW() - INTERVAL '60 seconds'
+            """,
+            key,
+        )
+        admitted = await conn.fetchval(
+            """
+            INSERT INTO rate_limit_hits (bucket_key)
+            SELECT $1
+            WHERE (
+                SELECT COUNT(*)::int FROM rate_limit_hits
+                WHERE bucket_key = $1
+                  AND hit_at >= NOW() - INTERVAL '60 seconds'
+            ) < $2
+            RETURNING bucket_key
+            """,
+            key,
+            limit,
+        )
+    if admitted is None:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
 
 
 async def check_limit(
@@ -111,7 +143,12 @@ async def check_limit(
 async def admit_hit(key: str, *, pool: asyncpg.Pool | None = None) -> None:
     """Record one hit in the sliding window (after a failed auth, etc.)."""
     if BACKEND == "memory":
-        await _memory_admit(key)
+        now = time.time()
+        async with _memory_lock:
+            window = _memory_windows.setdefault(key, deque())
+            _expire(window, now)
+            window.append(now)
+            _maybe_sweep_memory(now)
         return
     if pool is None:
         raise RuntimeError("postgres rate limit backend requires a connection pool")
@@ -126,6 +163,11 @@ async def check_and_admit(
     detail: str,
     pool: asyncpg.Pool | None = None,
 ) -> None:
-    """Check limit then record one hit — used for per-profile throughput."""
-    await check_limit(key, limit, detail=detail, pool=pool)
-    await admit_hit(key, pool=pool)
+    """Atomically check limit then record one hit — per-profile throughput."""
+    if BACKEND == "memory":
+        await _memory_check_and_admit(key, limit, detail=detail)
+        return
+    if pool is None:
+        raise RuntimeError("postgres rate limit backend requires a connection pool")
+    async with pool.acquire() as conn:
+        await _postgres_check_and_admit(conn, key, limit, detail=detail)
