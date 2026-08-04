@@ -52,14 +52,25 @@ from pydantic import BaseModel, Field, field_validator
 
 from pii_guard import PiiPolicy
 from sage_auth import AuthenticationError, verify_bearer_token
-from sage_guard import DEFAULT_POLICY, PiiRejectionError, guard_json, guard_text, scan_attachment
-from sage_types import FactType
-
-# R7-C5: retrieval moved to its own module so it can be read and tested without
-# loading the server. Aliased back to the original private names rather than
-# renaming ~20 call sites — the rename would bury the actual change (a file
-# move) in unrelated churn, and these names are internal to this module anyway.
-# New code should import from sage_retrieval directly.
+from sage_config import (
+    API_KEY_PREFIX_LEN,
+    BATCH_STORE_CHUNK,
+    EMBEDDING_DIM,
+    EMBEDDING_MODEL,
+    MAX_ATTACHMENT_SIZE,
+    MAX_BATCH_SIZE,
+    MAX_METADATA_SIZE,
+    SAGE_AUTH_FAILURE_LIMIT,
+    SAGE_DSN,
+    SAGE_ENV,
+    SAGE_HOST,
+    SAGE_LOG_LEVEL,
+    SAGE_PII_POLICY,
+    SAGE_PORT,
+    SAGE_RATE_LIMIT_RPM,
+    SAGE_WORKERS,
+)
+from sage_guard import PiiRejectionError, guard_json, guard_text, scan_attachment
 from sage_retrieval import (  # noqa: F401  (RRF_K re-exported for existing tests)
     RRF_K,
     exclude_legacy as _exclude_legacy,
@@ -72,54 +83,7 @@ from sage_retrieval import (  # noqa: F401  (RRF_K re-exported for existing test
     tune_hnsw_ef_search as _tune_hnsw_ef_search,
     vector_rows as _vector_rows,
 )
-
-# ── Configuration ──────────────────────────────────────────────────────────
-
-def _require_dsn() -> str:
-    """SAGE_DSN from env or die at import — the server is useless without it."""
-    dsn = os.getenv("SAGE_DSN", "postgresql://sage_app@localhost/sage")
-    if not dsn or "://" not in dsn:
-        raise SystemExit(f"SAGE_DSN must be a valid PostgreSQL connection string, got {dsn!r}")
-    return dsn
-
-
-def _env_int(name: str, default: int) -> int:
-    """Integer env var with default; dies loudly on non-numeric values."""
-    raw = os.getenv(name, str(default))
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise SystemExit(f"{name} must be an integer, got {raw!r}") from exc
-
-
-SAGE_DSN = _require_dsn()
-SAGE_HOST = os.getenv("SAGE_HOST", "127.0.0.1")
-SAGE_PORT = _env_int("SAGE_PORT", 8744)
-SAGE_WORKERS = _env_int("SAGE_WORKERS", 1)
-if SAGE_WORKERS > 1:
-    raise SystemExit(
-        "SAGE_WORKERS > 1 is not supported until a shared rate-limit backend exists. "
-        "Use SAGE_WORKERS=1 (default)."
-    )
-SAGE_RATE_LIMIT_RPM = _env_int("SAGE_RATE_LIMIT_RPM", 1000)
-# Max *failed* auth attempts per source IP per minute. Checked before the Argon2
-# verify to bound password-hashing CPU under a bad-token flood, but only failures
-# count — so legitimate clients (which succeed) are never throttled by it and the
-# per-profile throughput limit above is unaffected (Fable review M-1).
-SAGE_AUTH_FAILURE_LIMIT = _env_int("SAGE_AUTH_FAILURE_LIMIT", 50)
-SAGE_LOG_LEVEL = os.getenv("SAGE_LOG_LEVEL", "INFO")
-SAGE_ENV = os.getenv("SAGE_ENV", "development")
-if SAGE_ENV not in {"development", "staging", "production"}:
-    raise SystemExit(f"SAGE_ENV must be development|staging|production, got {SAGE_ENV!r}")
-SAGE_PII_POLICY = DEFAULT_POLICY
-
-EMBEDDING_DIM = 384
-EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-API_KEY_PREFIX_LEN = 16
-MAX_METADATA_SIZE = 65536  # bytes
-MAX_BATCH_SIZE = 100
-BATCH_STORE_CHUNK = 20  # max facts per transaction (R3-P4: shorter row locks)
-MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
+from sage_types import FactType
 
 # ── /memory/context assembly (R7-C1) ───────────────────────────────────────
 # The pyramid, highest (most distilled) layer first. Assembly and budgeting
@@ -171,13 +135,6 @@ class _RequestIdFilter(logging.Filter):
 
 
 logger.addFilter(_RequestIdFilter())
-
-if SAGE_ENV == "production":
-    logger.info("SAGE_ENV=production")
-    if os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "").strip().lower() == "off":
-        logger.warning(
-            "SAGE_VERIFY_STORE_EMBEDDINGS=off in production — client embeddings are not verified (R3-S2)"
-        )
 
 # ── Pydantic Models ────────────────────────────────────────────────────────
 
