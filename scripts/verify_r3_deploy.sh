@@ -47,9 +47,14 @@ fi
 
 if [[ "${SAGE_ENV:-development}" == "production" ]]; then
     if [[ "${SAGE_VERIFY_STORE_EMBEDDINGS:-}" == "off" ]]; then
-        echo "WARN: SAGE_VERIFY_STORE_EMBEDDINGS=off in production (R3-S2)" >&2
+        echo "FAIL: SAGE_VERIFY_STORE_EMBEDDINGS=off in production (R8-S1)" >&2
+        exit 1
     else
         echo "embedding verify: on (explicit or production default)"
+    fi
+    if [[ "${SAGE_PII_POLICY:-reject}" == "off" ]]; then
+        echo "FAIL: SAGE_PII_POLICY=off in production (R8-S1)" >&2
+        exit 1
     fi
 fi
 

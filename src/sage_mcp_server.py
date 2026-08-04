@@ -1665,6 +1665,12 @@ async def memory_context(request: Request, req: ContextRequest):
             detail="embedding required (384-dim vector)",
         )
     _validate_search_embedding(req.embedding)
+    # R8-S1: budget_chars=0 pulls up to 50×1MiB messages — DoS/exfil in production.
+    if SAGE_ENV == "production" and req.budget_chars == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="budget_chars=0 (uncapped) is not allowed in production",
+        )
 
     conversation_uuid = (
         parse_uuid(req.conversation_id, field="conversation_id")
