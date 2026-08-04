@@ -12,7 +12,7 @@ from argon2 import PasswordHasher
 
 DSN = os.environ.get("SAGE_TEST_DSN", os.environ.get("SAGE_DSN"))
 SCHEMA_DSN = os.environ.get("SAGE_SCHEMA_DSN")
-EMBEDDING = [0.0] * 384
+EMBEDDING = [0.1] * 384  # non-zero: store path rejects all-zero vectors (R9)
 _ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
 
