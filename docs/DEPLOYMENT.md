@@ -22,8 +22,8 @@ Install SAGE on a **dedicated Linux server VM**, not a developer laptop. This gu
 
 ```bash
 # Example: sage-server private IP
-SAGE_IP=10.0.10.10
-AGENT_SUBNET=10.0.10.0/24
+SAGE_IP=<SAGE-NET-IP>
+AGENT_SUBNET=<SAGE-NET>/24
 
 sudo ufw default deny incoming
 sudo ufw allow from $AGENT_SUBNET to any port 8743 proto tcp comment 'SAGE HTTPS'
@@ -38,7 +38,7 @@ sudo ufw enable
 Agents use:
 
 ```
-SAGE_BASE_URL=https://10.0.10.10:8743
+SAGE_BASE_URL=https://<SAGE-NET-IP>:8743
 ```
 
 Use internal DNS (e.g. `sage.internal`) if you prefer hostnames over IPs.
@@ -209,7 +209,7 @@ sudo nginx -t && sudo systemctl reload nginx
 From an **agent VM**:
 
 ```bash
-curl -k https://10.0.10.10:8743/health
+curl -k https://<SAGE-NET-IP>:8743/health
 ```
 
 For production, use an internal CA (step-ca, cfssl) and distribute trust to agent VMs.
@@ -225,7 +225,7 @@ A ready-made connector (CLI + Hermes plugin + skill + installer) ships in
 ```bash
 bash client/hermes/install_connector.sh
 # then edit ~/.hermes/sage.env:
-#   SAGE_BASE_URL=https://10.0.10.10:8743
+#   SAGE_BASE_URL=https://<SAGE-NET-IP>:8743
 #   SAGE_API_KEY=<shared-api-key-from-step-5>
 #   SAGE_AGENT_ID=<this agent's name>
 ~/.hermes/bin/sage-memory health

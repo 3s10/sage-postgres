@@ -29,7 +29,7 @@ Each step says where it runs, what it does, how to verify, and how to roll back.
 ## Step 1 — Deploy server + migrations 10/11  (SAGE host, ~2 min)
 
 ```bash
-cd /home/tristen/sage-postgres && bash scripts/deploy_sage_host.sh
+cd /home/<USER>/sage-postgres && bash scripts/deploy_sage_host.sh
 ```
 
 Applies `10_records.sql` + `11_tracks.sql` (and re-applies 09, idempotent), restarts
@@ -45,7 +45,7 @@ Rollback: `git checkout <prev-sha> && systemctl --user restart sage-mcp.service`
 ## Step 2 — Roll Phase 2a clients  (each agent host, ~1 min each)
 
 Windows (Tristen-Mini): `& "C:\Users\tristen\source\repos\sage-postgres\client\hermes\memory_provider\install_memory_provider.ps1"` (pull the repo first).
-Linux: `cd /home/tristen/sage-postgres && bash client/hermes/install_connector.sh`.
+Linux: `cd /home/<USER>/sage-postgres && bash client/hermes/install_connector.sh`.
 
 Effect: every turn now ALSO writes user+assistant messages to the episodic store
 (dual-write; legacy blobs continue — no retrieval cliff). Prefetch gains
@@ -64,7 +64,7 @@ Rollback: reinstall from commit `1c9dcd0`.
 **Blocks the worker. Do not skip.**
 
 ```bash
-cd /home/tristen/sage-postgres
+cd /home/<USER>/sage-postgres
 PYTHONPATH=src .venv/bin/python scripts/extraction_spike.py \
     --profile <profile-uuid> --turns 50 --out spike_results.json
 ```

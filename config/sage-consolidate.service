@@ -10,10 +10,10 @@ After=sage-mcp.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/tristen/sage-postgres
-Environment=PYTHONPATH=/home/tristen/sage-postgres/src
-EnvironmentFile=/home/tristen/sage-postgres/.env
-ExecStart=/home/tristen/sage-postgres/.venv/bin/python -m sage_consolidate --once
+WorkingDirectory=/home/<USER>/sage-postgres
+Environment=PYTHONPATH=/home/<USER>/sage-postgres/src
+EnvironmentFile=/home/<USER>/sage-postgres/.env
+ExecStart=/home/<USER>/sage-postgres/.venv/bin/python -m sage_consolidate --once
 TimeoutStartSec=1500
 
 [Install]

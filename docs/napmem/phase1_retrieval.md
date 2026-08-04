@@ -69,7 +69,7 @@ Add `client/hermes/memory_provider/test_prefetch_budget.py` (plain pytest, mock 
 ## Task 1.2 — Hybrid FTS + vector search with RRF
 
 ### Why
-Cosine over 384-dim MiniLM misses exact identifiers ("RBVM", "PCA9685", "10.200.200.42") that keyword search finds trivially. Postgres ships full-text search; combining both with Reciprocal Rank Fusion (RRF) is the same recipe NapMem uses (RRF with k=60). No new dependency, one migration, one endpoint change.
+Cosine over 384-dim MiniLM misses exact identifiers ("RBVM", "PCA9685", "<AGENT-NET-IP>") that keyword search finds trivially. Postgres ships full-text search; combining both with Reciprocal Rank Fusion (RRF) is the same recipe NapMem uses (RRF with k=60). No new dependency, one migration, one endpoint change.
 
 ### Where
 - New migration `schema/09_fts.sql`.

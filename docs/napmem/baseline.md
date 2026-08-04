@@ -1,8 +1,8 @@
 # NapMem baseline capture
 
-**Captured:** 2026-07-19 (from Tristen-Mini → `https://tristen-MS-7A74:8743`)  
+**Captured:** 2026-07-19 (from Tristen-Mini → `https://<SAGE-HOST>:8743`)  
 **Git SHA:** `7a6dad9`  
-**SAGE host:** tristen-MS-7A74 (HTTPS :8743, health 2.0.0)  
+**SAGE host:** <SAGE-HOST> (HTTPS :8743, health 2.0.0)  
 **Profile:** hermes-windows (`SAGE_AGENT_ID` in `~/.hermes/sage.env`)  
 **Harness repo SHA at capture:** 7a6dad9
 
@@ -75,7 +75,7 @@ Raw JSON: `baseline-retrieval.json`. Summary line: `hit@5=0.529 n=34 p50=53ms p9
 
 ### Full snapshot (`report_storage.sql`)
 
-**Captured 2026-07-19** via Hermes A2A → SSH → psql on tristen-MS-7A74 (PostgreSQL 16.14, db `sage`).
+**Captured 2026-07-19** via Hermes A2A → SSH → psql on <SAGE-HOST> (PostgreSQL 16.14, db `sage`).
 **Method note:** ran under `SAGE_SCHEMA_DSN` (postgres, BYPASSRLS). The `sage_app` DSN returns **0 rows** for these queries — forced RLS with no `app.current_profile_id` set collapses every predicate to `profile_id = NULL`. `report_storage.sql` now documents this.
 
 ```
@@ -142,4 +142,4 @@ Command: `python scripts/verify_hermes_memory_contract.py --hermes-agent-path "%
 2. **Retrieval quality: hit@5 = 0.53 on the curated set** — Phase 5 target is ≥ 0.61 (+15% relative).
 3. **Negative-query behavior is the worst failure mode** (0.00 empty-correct) — fixed by the Phase 1 similarity floor, no LLM needed.
 4. **Exact-identifier misses** confirm the hybrid FTS motivation with live data.
-5. **Golden set v2 is curated and authoritative** (2026-07-19). Phase 1 may merge. Storage SQL still pending — run on the SAGE host (tristen-MS-7A74).
+5. **Golden set v2 is curated and authoritative** (2026-07-19). Phase 1 may merge. Storage SQL still pending — run on the SAGE host (<SAGE-HOST>).

@@ -83,7 +83,7 @@ VALUES (
   'local-restricted',
   '<prefix16>',
   '<argon2-hash>',
-  '{"data_tier": "internal", "pii_policy": "reject", "allowed_ips": ["10.0.10.20"]}'
+  '{"data_tier": "internal", "pii_policy": "reject", "allowed_ips": ["<SAGE-NET-IP>"]}'
 );
 ```
 
@@ -175,7 +175,7 @@ Regex detection is **heuristic** — false positives and misses happen. Combine 
 ```yaml
 memory:
   provider: sage_postgres
-  base_url: https://10.0.10.10:8743
+  base_url: https://<SAGE-NET-IP>:8743
   api_key: "<general-shared-key>"
   # Agent hook: sanitize before store (required)
   store_policy:
@@ -200,7 +200,7 @@ memory:
 ```yaml
 memory:
   provider: sage_postgres
-  base_url: https://10.0.10.10:8743
+  base_url: https://<SAGE-NET-IP>:8743
   api_key: "<local-restricted-key>"
   store_policy:
     allow_customer_data: false

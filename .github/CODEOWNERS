@@ -1,0 +1,18 @@
+# Global fallback — all files require owner review
+* @3s10
+
+# Sensitive infra/config
+config/ @3s10
+deploy/ @3s10
+schema/ @3s10
+scripts/deploy_sage_host.sh @3s10
+scripts/verify_host.sh @3s10
+src/sage_auth.py @3s10
+src/sage_db.py @3s10
+src/pii_guard.py @3s10
+src/sage_guard.py @3s10
+
+# Security docs
+docs/DEPLOYMENT.md @3s10
+docs/SECRET_COMPROMISE_RUNBOOK.md @3s10
+docs/DATA_GOVERNANCE.md @3s10

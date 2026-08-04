@@ -2,7 +2,7 @@
 # jcodemunch-mcp wrapper — keeps the MCP server running
 # Watches ~/projects/sage-postgres-local for changes
 
-REPO_PATH="/home/tristen/projects/sage-postgres-local"
+REPO_PATH="/home/<USER>/projects/sage-postgres-local"
 
 while true; do
     echo "[$(date)] jcodemunch-mcp starting (watching $REPO_PATH)..."
