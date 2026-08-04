@@ -1,5 +1,7 @@
-"""R8-S4: shared rate limit backends (memory + postgres)."""
+"""R8-S4 / R9: shared rate limit backends (memory + postgres)."""
 from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -31,3 +33,42 @@ async def test_check_limit_does_not_record(monkeypatch):
     key = "test:3"
     await check_limit(key, 1, detail="over", pool=None)
     assert await _memory_count(key) == 0
+
+
+def _postgres_conn(*, fetchval_return):
+    """Mock asyncpg connection; transaction() must not be AsyncMock (async-with)."""
+    conn = MagicMock()
+    tx = MagicMock()
+    tx.__aenter__ = AsyncMock(return_value=None)
+    tx.__aexit__ = AsyncMock(return_value=False)
+    conn.transaction = MagicMock(return_value=tx)
+    conn.execute = AsyncMock()
+    conn.fetchval = AsyncMock(return_value=fetchval_return)
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_postgres_check_and_admit_atomic(monkeypatch):
+    monkeypatch.setattr("sage_rate_limit.BACKEND", "postgres")
+    conn = _postgres_conn(fetchval_return="pid:1")
+
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+    await check_and_admit("pid:1", 5, detail="over", pool=pool)
+    assert conn.fetchval.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_postgres_check_and_admit_rejects_at_limit(monkeypatch):
+    monkeypatch.setattr("sage_rate_limit.BACKEND", "postgres")
+    conn = _postgres_conn(fetchval_return=None)
+
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+    with pytest.raises(HTTPException) as exc:
+        await check_and_admit("pid:1", 1, detail="over", pool=pool)
+    assert exc.value.status_code == 429

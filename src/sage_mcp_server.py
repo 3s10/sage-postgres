@@ -75,7 +75,15 @@ from sage_embeddings import (
     store_verify_enabled as _store_verify_enabled,
     validate_search_embedding as _validate_search_embedding,
 )
-from sage_context import fetch_context_layers
+from sage_context import (
+    TRUNCATION_MARKER as CONTEXT_TRUNCATION_MARKER,
+    assemble_context_payload,
+    budget_report as _budget_report,
+    fetch_context_layers,
+    fit_items as _fit_items,
+    fit_text as _fit_text,
+    item_chars as _item_chars,
+)
 from sage_guard import PiiRejectionError, guard_json, guard_text
 from sage_inspect import (
     INSPECT_CSP,
@@ -432,121 +440,6 @@ def guard_sensitive_attachment(
 
 # Re-export EMBED_VERIFY_MIN_COSINE for tests importing from sage_mcp_server.
 MEMORY_CONTEXT_CONTENT_TRUST = "stored_untrusted"
-
-
-# ── Context budgeting (R7-C1) ──────────────────────────────────────────────
-# Pure functions: no DB, no request state. Unit-tested in
-# tests/test_context_budget.py without a Postgres instance.
-
-
-def _item_chars(item: dict, text_keys: tuple[str, ...]) -> int:
-    """Billable character cost of one assembled item.
-
-    Only the free-text fields are charged. Ids, scores and enum labels are
-    bounded and near-constant per item, so charging them would add noise
-    without changing any decision. Counting characters (not tokens) is
-    deliberate: the server has no tokenizer and must not load one — callers
-    that care about exact tokens apply their own second pass, as the bundled
-    Hermes client already does.
-
-    Args:
-        item: one assembled dict (a fact, a topic or a message).
-        text_keys: field names on `item` whose string values are charged.
-
-    Returns:
-        Total character count across present, non-None text_keys.
-    """
-    return sum(len(item[k]) for k in text_keys if item.get(k))
-
-
-def _fit_items(
-    items: list[dict],
-    text_keys: tuple[str, ...],
-    remaining: int | float,
-) -> tuple[list[dict], int, int]:
-    """Take items in order until the character budget is exhausted.
-
-    Whole-item granularity: a fact or message is either fully present or
-    absent. Half a fact is worse than no fact — it reads as complete to the
-    model but has lost its qualifier ("do not refactor the auth module" vs
-    "do not refactor the auth module *before the mobile cutover*").
-
-    Callers pass items in the order they want them preserved, so the tail is
-    what gets dropped:
-      facts    - ranked best-first, so the worst-ranked drop
-      topics   - updated_at DESC, so the stalest drop
-      messages - newest-first, so the oldest drop (reversed by the caller
-                 afterwards to restore chronological order)
-
-    Args:
-        items: candidate items, most-important first.
-        text_keys: fields charged against the budget (see _item_chars).
-        remaining: characters still available; may be 0, or math.inf when the
-            caller passed budget_chars=0 (uncapped).
-
-    Returns:
-        (kept, used_chars, dropped_count)
-    """
-    kept: list[dict] = []
-    used = 0
-    for item in items:
-        cost = _item_chars(item, text_keys)
-        if used + cost > remaining:
-            break  # ordered input: everything after this is lower priority
-        kept.append(item)
-        used += cost
-    return kept, used, len(items) - len(kept)
-
-
-def _fit_text(text: str, remaining: int | float) -> tuple[str, int, bool]:
-    """Fit a single text blob (the profile doc) into the remaining budget.
-
-    Unlike list layers this one is cut mid-value rather than dropped whole.
-    The profile doc is the single highest-value block in the response and the
-    worker already caps it at PROFILE_DOC_BUDGET (2000 chars), so a cut here
-    is a pathological case — but a truncated profile still orients the agent,
-    whereas an absent one does not.
-
-    Args:
-        text: the blob, possibly empty.
-        remaining: characters still available; may be 0, or math.inf when the
-            caller passed budget_chars=0 (uncapped).
-
-    Returns:
-        (fitted_text, used_chars, was_truncated)
-    """
-    if not text:
-        return "", 0, False
-    if len(text) <= remaining:
-        return text, len(text), False
-    # No room for even the marker → return nothing rather than a bare "…".
-    if remaining <= len(CONTEXT_TRUNCATION_MARKER):
-        return "", 0, True
-    cut = text[: remaining - len(CONTEXT_TRUNCATION_MARKER)] + CONTEXT_TRUNCATION_MARKER
-    return cut, len(cut), True
-
-
-def _budget_report(limit: int, used: int, dropped: dict[str, int]) -> dict:
-    """Shape the per-response `budget` block.
-
-    Emitted on every /memory/context response so an operator can answer "did
-    the agent actually receive that fact?" from a log line instead of a
-    repro. `dropped` only lists layers that lost something, so the common
-    case is `{}` and a non-empty dict is itself the signal.
-
-    Args:
-        limit: the requested budget_chars (0 = uncapped).
-        used: characters actually emitted across all layers.
-        dropped: layer name -> number of items withheld.
-
-    Returns:
-        Dict with limit_chars, used_chars and dropped.
-    """
-    return {
-        "limit_chars": limit,
-        "used_chars": used,
-        "dropped": {k: v for k, v in dropped.items() if v},
-    }
 
 
 # ── Recall telemetry (R7-C2) ───────────────────────────────────────────────
@@ -1354,107 +1247,24 @@ async def memory_context(request: Request, req: ContextRequest):
             conversation_uuid=conversation_uuid,
             recent_messages=req.recent_messages,
         )
-    profile_row = layers.profile_row
-    topic_rows = layers.topic_rows
-    vec_rows = layers.vec_rows
-    kw_rows = layers.kw_rows
-    msg_rows = layers.msg_rows
 
-    # ── Shape each layer, then spend the budget on it in pyramid order ──
-    # budget_chars == 0 is the documented "uncapped" escape hatch; a huge
-    # sentinel keeps the single code path below instead of branching.
-    remaining: int | float = req.budget_chars if req.budget_chars > 0 else math.inf
-    used = 0
-    dropped: dict[str, int] = {}
-    payload: dict = {}
-
-    if "profile" in wanted:
-        doc = (profile_row["profile_doc"] if profile_row else "") or ""
-        text, cost, truncated = _fit_text(doc, remaining)
-        remaining -= cost
-        used += cost
-        payload["profile"] = {
-            "text": text,
-            "updated_at": (
-                profile_row["profile_doc_updated_at"].isoformat()
-                if profile_row and profile_row["profile_doc_updated_at"] else None
-            ),
-            "truncated": truncated,
-        }
-
-    if "topics" in wanted:
-        topics = [
-            {
-                "id": str(r["id"]),
-                "title": r["title"],
-                "summary": r["summary"],
-                "updated_at": r["updated_at"].isoformat(),
-            }
-            for r in topic_rows
-        ]
-        kept, cost, n_dropped = _fit_items(topics, ("title", "summary"), remaining)
-        remaining -= cost
-        used += cost
-        dropped["topics"] = n_dropped
-        payload["topics"] = kept
-
-    if "facts" in wanted:
-        fact_items = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
-        facts = [
-            {
-                "fact_id": m["id"],
-                "text": m["text"],
-                "distance": m["distance"],
-                "score": _similarity_score(m["distance"]) if m["distance"] is not None else None,
-                "fact_type": m["fact_type"],
-                "source": m["source"],
-            }
-            for m in fact_items
-        ]
-        # R7-C2: observational only. Measured on what retrieval *found*, before
-        # the R7-C1 budget is applied — recall quality and budget pressure are
-        # independent signals and must not be conflated. A fact that was
-        # retrieved well and then dropped for space is a budget event, reported
-        # in `budget.dropped`; counting it as a recall miss here would make a
-        # too-small budget look like a degrading index.
-        # Context recall is also tracked separately from /memory/search: prefetch
-        # fires every agent turn, search only when the model asks, and pooling
-        # them would hide a regression in either one.
-        _log_recall("context", _recall_signal(facts), hybrid=hybrid)
-        kept, cost, n_dropped = _fit_items(facts, ("text",), remaining)
-        remaining -= cost
-        used += cost
-        dropped["facts"] = n_dropped
-        payload["facts"] = kept
-
-    if "messages" in wanted:
-        messages = [
-            {
-                "message_id": str(r["id"]),
-                "role": r["role"],
-                "content": r["content"],
-                "sequence_number": r["sequence_number"],
-                "session_id": r["hermes_session_id"],
-            }
-            for r in msg_rows  # newest-first: _fit_items drops the oldest
-        ]
-        kept, cost, n_dropped = _fit_items(messages, ("content",), remaining)
-        used += cost
-        dropped["messages"] = n_dropped
-        payload["messages"] = list(reversed(kept))  # restore chronological order
-
-    payload["content_trust"] = {
-        layer: MEMORY_CONTEXT_CONTENT_TRUST for layer in CONTEXT_LAYERS if layer in wanted
-    }
-    payload["budget"] = _budget_report(req.budget_chars, used, dropped)
+    payload = assemble_context_payload(
+        layers,
+        wanted=wanted,
+        budget_chars=req.budget_chars,
+        top_k=req.top_k,
+        hybrid=hybrid,
+        content_trust=MEMORY_CONTEXT_CONTENT_TRUST,
+        layer_names=CONTEXT_LAYERS,
+        on_facts_shaped=lambda facts: _log_recall("context", _recall_signal(facts), hybrid=hybrid),
+    )
 
     if payload["budget"]["dropped"]:
-        # WARNING, not DEBUG: a bitten budget means the agent answered with
-        # less memory than exists, which is the first thing to check when
-        # someone reports "it forgot something it definitely knew".
         logger.warning(
             "context budget exceeded: limit=%d used=%d dropped=%s",
-            req.budget_chars, used, payload["budget"]["dropped"],
+            req.budget_chars,
+            payload["budget"]["used_chars"],
+            payload["budget"]["dropped"],
         )
     return payload
 
