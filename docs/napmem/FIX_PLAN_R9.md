@@ -7,9 +7,9 @@
 |---|---|---|---|
 | P0 | R9-E1 | **Merged #69** | Embedding boundary hardening (`sage_embeddings.py`) |
 | P0 | R9-X1 | **Merged #69** | Rightmost XFF hop from trusted proxy |
-| P1 | R9-A1 | **This PR** | Atomic `check_and_admit` (memory lock + postgres txn) |
-| P1 | R9-C1 | **This PR** | `assemble_context_payload()` in `sage_context.py` |
-| P2 | R9-D1 | **This PR** | Refresh R8 review/fix-plan docs |
+| P1 | R9-A1 | **Merged #70** | Atomic `check_and_admit` (memory lock + postgres txn) |
+| P1 | R9-C1 | **Merged #70** | `assemble_context_payload()` in `sage_context.py` |
+| P2 | R9-D1 | **Merged #70** | Refresh R8 review/fix-plan docs |
 | — | R9-S0 | Open | Live S0 baseline scores (`docs/skills/baseline.md`) |
 | — | Skills | Open | Procedural memory Phase S1+ per `docs/skills/PLAN.md` |
 
