@@ -27,6 +27,9 @@ SAFE_DB_FUNCTIONS = frozenset({
     # db_transaction block in memory_search / memory_context.
     "src/sage_retrieval.py::vector_rows",
     "src/sage_retrieval.py::keyword_rows",
+    # R8/R9 extracts — only called with conn from db_transaction in sage_mcp_server.
+    "src/sage_inspect.py::fetch_inspect_data",
+    "src/sage_context.py::fetch_context_layers",
 })
 
 # Files exempt from the lexical check because they use a different (audited)
@@ -36,6 +39,8 @@ SAFE_DB_FUNCTIONS = frozenset({
 # cross tenants — RLS simply returns zero rows. See docs/napmem/phase2_records.md.
 SAFE_DB_FILES = frozenset({
     "src/sage_consolidate.py",
+    # rate_limit_hits has no profile_id / RLS — opaque bucket_key only (16_rate_limit.sql).
+    "src/sage_rate_limit.py",
 })
 
 
