@@ -7,6 +7,8 @@
 
 `SAGE_TRUSTED_PROXY_IPS` (default `127.0.0.1,::1`). XFF honored only when `request.client.host` is in that set.
 
+**R9:** use the **rightmost** comma-separated hop — matches what nginx appends via `$proxy_add_x_forwarded_for` (the TCP peer nginx saw). Leftmost is client-supplied and spoofable.
+
 ## Verify
 
 ```bash

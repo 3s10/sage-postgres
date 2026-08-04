@@ -9,16 +9,16 @@ from starlette.requests import Request
 from sage_mcp_server import ALLOWED_ATTACHMENT_TYPES, _client_ip
 
 
-def test_client_ip_uses_x_forwarded_for_on_loopback():
+def test_client_ip_uses_rightmost_xff_from_trusted_proxy():
     scope = {
         "type": "http",
         "method": "GET",
         "path": "/",
-        "headers": [(b"x-forwarded-for", b"203.0.113.10, 127.0.0.1")],
+        "headers": [(b"x-forwarded-for", b"203.0.113.10, 198.51.100.5")],
         "client": ("127.0.0.1", 12345),
     }
     req = Request(scope)
-    assert _client_ip(req) == "203.0.113.10"
+    assert _client_ip(req) == "198.51.100.5"
 
 
 def test_client_ip_direct_when_not_loopback():
