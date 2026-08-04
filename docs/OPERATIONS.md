@@ -286,9 +286,10 @@ Prioritized for your multi-agent / shared-memory use case.
    - Reject or warn when `model_version` on store ≠ cluster default
    - Prevents silent search degradation when one agent upgrades model
 
-7. **Admin CLI** (no new server deps)
-   - `sage_admin.py profiles list|create|revoke`
-   - `sage_admin.py stats --profile <uuid>`
+7. **Admin CLI** (schema owner only; no new server deps)
+   - `python scripts/sage_admin.py profiles list|create`
+   - `python scripts/sage_admin.py profiles compromise-response --confirm-ioc` — **IoC only**
+     (see [SECRET_COMPROMISE_RUNBOOK.md](SECRET_COMPROMISE_RUNBOOK.md); no scheduled rotation)
 
 ### P2 — Integration depth
 
@@ -315,8 +316,9 @@ Prioritized for your multi-agent / shared-memory use case.
 13. **IP allowlist middleware**
     - Optional second layer: profile bound to CIDR in `profiles.metadata`
 
-14. **Key rotation without downtime**
-    - Support two active hashes per profile during rotation window
+14. **Dual-hash rotation window**
+    - Deferred: SAGE uses IoC-only single-key replacement via `sage_admin.py`; dual-hash adds
+      complexity without a scheduled-rotation use case.
 
 ---
 
@@ -349,8 +351,10 @@ Restart order: PostgreSQL → sage-mcp → nginx.
 
 ### Agents get 401
 
-- Key rotated? Prefix is first **16** characters.
-- Profile row exists? `SELECT id, name FROM profiles;` (as superuser)
+- **IoC key change?** If an operator ran `sage_admin.py profiles compromise-response`, redeploy
+  `SAGE_API_KEY` on every agent for that profile. See [SECRET_COMPROMISE_RUNBOOK.md](SECRET_COMPROMISE_RUNBOOK.md).
+- Prefix is first **16** characters of the current key (`profiles.api_key_prefix`).
+- Profile row exists? `python scripts/sage_admin.py profiles list` (requires `SAGE_SCHEMA_DSN`).
 
 ### Search returns empty
 
