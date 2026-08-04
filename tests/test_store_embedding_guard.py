@@ -66,3 +66,14 @@ def test_resolve_store_embedding_reembed(monkeypatch):
     monkeypatch.setattr("sage_mcp_server._get_store_embedder", lambda: FakeEmbedder())
 
     assert _resolve_store_embedding("hello", client) == server
+
+
+def test_validate_search_embedding_rejects_zero_vector():
+    """R8-S2: store paths must reject all-zero embeddings like search does."""
+    from sage_mcp_server import _validate_search_embedding
+
+    with pytest.raises(HTTPException) as exc:
+        _validate_search_embedding([0.0] * 384)
+    assert exc.value.status_code == 400
+    assert "non-zero" in exc.value.detail
+
