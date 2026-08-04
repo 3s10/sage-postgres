@@ -115,6 +115,8 @@ Or run everything via:
 bash scripts/verify_host.sh --full
 ```
 
+> **SAGE_ENV:** `verify_host.sh --full` unsets `SAGE_ENV` before pytest (matches CI). Gates use your `.env` and hit the live systemd service. Do not `source .env` and run `pytest` without `unset SAGE_ENV` on production hosts — import-time guards reject synthetic fixture embeddings.
+
 ### Tier 4 — Hermes end-to-end (after agent config changes)
 
 **CLI path** (manual agent simulation):
