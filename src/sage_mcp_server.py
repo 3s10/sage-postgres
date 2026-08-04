@@ -1457,6 +1457,8 @@ async def memory_store(request: Request, req: StoreRequest):
 
     text = guard_sensitive_text(req.text, field="text")
     metadata = guard_sensitive_json(req.metadata, field="metadata")
+    # R8-S2: search/context already reject zero vectors; store must too.
+    _validate_search_embedding(req.embedding)
     text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
     fact_id = uuid.uuid4()
     store_embedding = _resolve_store_embedding(text, req.embedding)
@@ -1521,6 +1523,7 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
             for fact_req in chunk:
                 text = guard_sensitive_text(fact_req.text, field="text")
                 metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
+                _validate_search_embedding(fact_req.embedding)
                 text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
                 fact_id = uuid.uuid4()
                 store_embedding = _resolve_store_embedding(text, fact_req.embedding)
