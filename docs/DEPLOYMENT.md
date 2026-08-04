@@ -219,8 +219,8 @@ For production, use an internal CA (step-ca, cfssl) and distribute trust to agen
 ## 8. Hermes Agent Configuration
 
 A ready-made connector (CLI + Hermes plugin + skill + installer) ships in
-**`client/hermes/`** — see `client/hermes/README.md` for Linux and Windows
-install steps. On each agent VM:
+**`client/hermes/`** — see **`client/hermes/INSTALL.md`** for install/update steps and
+`client/hermes/README.md` for usage. On each agent VM:
 
 ```bash
 bash client/hermes/install_connector.sh
