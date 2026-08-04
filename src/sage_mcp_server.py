@@ -36,9 +36,7 @@ import json
 import logging
 import math
 import os
-import time
 import uuid
-from collections import deque
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Annotated
@@ -67,10 +65,14 @@ from sage_config import (
     SAGE_LOG_LEVEL,
     SAGE_PII_POLICY,
     SAGE_PORT,
+    SAGE_RATE_LIMIT_BACKEND,
     SAGE_RATE_LIMIT_RPM,
     SAGE_WORKERS,
 )
 from sage_guard import PiiRejectionError, guard_json, guard_text, scan_attachment
+from sage_rate_limit import admit_hit as rate_limit_admit
+from sage_rate_limit import check_and_admit as rate_limit_check_and_admit
+from sage_rate_limit import check_limit as rate_limit_check
 from sage_retrieval import (  # noqa: F401  (RRF_K re-exported for existing tests)
     RRF_K,
     exclude_legacy as _exclude_legacy,
@@ -969,50 +971,19 @@ async def authenticate(request: Request) -> str:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
-# ── Rate Limiting (in-memory, per-key with TTL eviction) ─────────────────────
-# NOTE: state is per-process. SAGE_WORKERS>1 without SAGE_RATE_LIMIT_BACKEND is
-# rejected at startup (see config block); for multi-replica deployments back this
-# with Redis/Postgres for a shared limit (Fable review M-2).
-
-_rate_limit_windows: dict[str, deque[float]] = {}
-_rate_limit_lock = asyncio.Lock()
-_STALE_SWEEP_INTERVAL = 256  # sweep idle keys every N admits, not every request
-_admit_counter = 0
-
-
-def _expire(window: deque[float], now: float) -> None:
-    """Drop timestamps older than the 60s window. O(k) in expired entries."""
-    cutoff = now - 60.0
-    while window and window[0] < cutoff:
-        window.popleft()  # O(1) vs list.pop(0) O(n)
-
-
-def _maybe_sweep(now: float) -> None:
-    """Amortized eviction of idle keys — runs every _STALE_SWEEP_INTERVAL admits,
-    not on every request. Caller must hold _rate_limit_lock."""
-    global _admit_counter
-    _admit_counter += 1
-    if _admit_counter % _STALE_SWEEP_INTERVAL == 0:
-        stale_cutoff = now - 600.0
-        for k in [k for k, w in _rate_limit_windows.items() if not w or w[-1] < stale_cutoff]:
-            del _rate_limit_windows[k]
-
-
-async def _check_limit(key: str, limit: int, *, detail: str) -> None:
-    """O(1) sliding-window admit for `key`. Raises HTTPException(429) if exceeded."""
-    now = time.time()
-    async with _rate_limit_lock:
-        window = _rate_limit_windows.setdefault(key, deque())
-        _expire(window, now)
-        if len(window) >= limit:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
-        window.append(now)
-        _maybe_sweep(now)
+# ── Rate Limiting ─────────────────────────────────────────────────────────────
+# memory: per-process deque (default). postgres: shared via rate_limit_hits (R8-S4).
 
 
 async def check_rate_limit(profile_id: str) -> None:
     """Per-profile rate limit (post-auth). Raises HTTPException(429) if exceeded."""
-    await _check_limit(f"pid:{profile_id}", SAGE_RATE_LIMIT_RPM, detail="Rate limit exceeded")
+    pool = await get_pool() if SAGE_RATE_LIMIT_BACKEND == "postgres" else None
+    await rate_limit_check_and_admit(
+        f"pid:{profile_id}",
+        SAGE_RATE_LIMIT_RPM,
+        detail="Rate limit exceeded",
+        pool=pool,
+    )
 
 
 def _trusted_proxy_hosts() -> frozenset[str]:
@@ -1038,27 +1009,20 @@ async def check_auth_failures(request: Request) -> None:
     Read-only: successful requests never touch this window, so legitimate
     throughput is unaffected (Fable review M-1)."""
     ip = _client_ip(request)
-    now = time.time()
-    async with _rate_limit_lock:
-        window = _rate_limit_windows.get(f"authfail:{ip}")
-        if window is not None:
-            _expire(window, now)
-        if window and len(window) >= SAGE_AUTH_FAILURE_LIMIT:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many failed authentication attempts",
-            )
+    pool = await get_pool() if SAGE_RATE_LIMIT_BACKEND == "postgres" else None
+    await rate_limit_check(
+        f"authfail:{ip}",
+        SAGE_AUTH_FAILURE_LIMIT,
+        detail="Too many failed authentication attempts",
+        pool=pool,
+    )
 
 
 async def _record_auth_failure(request: Request) -> None:
     """Record one failed auth for the source IP (60s window)."""
     ip = _client_ip(request)
-    now = time.time()
-    async with _rate_limit_lock:
-        window = _rate_limit_windows.setdefault(f"authfail:{ip}", deque())
-        _expire(window, now)
-        window.append(now)
-        _maybe_sweep(now)
+    pool = await get_pool() if SAGE_RATE_LIMIT_BACKEND == "postgres" else None
+    await rate_limit_admit(f"authfail:{ip}", pool=pool)
 
 
 # ── FastAPI Lifespan ───────────────────────────────────────────────────────
