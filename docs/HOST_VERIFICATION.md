@@ -85,6 +85,10 @@ set -a; source .env; set +a
 export SAGE_TEST_DSN="$SAGE_DSN"
 export SAGE_SCHEMA_DSN="$SAGE_SCHEMA_DSN"
 
+# CI never sets SAGE_ENV=production — TestClient imports sage_mcp_server at import
+# time; production guards (store embedding verify, budget_chars=0) reject fixtures.
+unset SAGE_ENV
+
 PYTHONPATH=src .venv/bin/python -m pytest \
   tests/test_guard.py \
   tests/test_pii_guard.py \

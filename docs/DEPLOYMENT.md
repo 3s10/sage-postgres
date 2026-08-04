@@ -253,15 +253,25 @@ search/store calls.
 cd /opt/sage-mcp
 .venv/bin/pip install -r src/requirements-migrate.txt requests
 
-export SAGE_DSN="postgresql://sage_app:CHANGE_ME_app@localhost/sage"
-export SAGE_SCHEMA_DSN="postgresql://postgres@localhost/sage"
-export SAGE_BASE_URL="https://127.0.0.1:8743"
-export SAGE_API_KEY="<api-key>"
+set -a && source .env && set +a
+export SAGE_DSN SAGE_SCHEMA_DSN SAGE_BASE_URL SAGE_API_KEY
 
 .venv/bin/python tests/run_all_gates.py --require-live
 ```
 
 All gates must **PASS** (not SKIP) before production cutover.
+
+**Pytest on the host** (full suite — separate from gates):
+
+```bash
+set -a && source .env && set +a
+export PYTHONPATH=src
+export SAGE_TEST_DSN="${SAGE_TEST_DSN:-$SAGE_DSN}"
+unset SAGE_ENV   # required: CI never sets this; production import guards break fixtures
+.venv/bin/python -m pytest -q
+```
+
+Expect ~300 passed, ~36 skipped. Production-only behavior is covered by `tests/test_production_guards.py` (explicit monkeypatch).
 
 ---
 

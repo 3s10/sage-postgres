@@ -147,7 +147,8 @@ fi
 
 section "5. Quick pytest (offline)"
 if [ -x "$SAGE_REPO/.venv/bin/pytest" ]; then
-    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
+    # ponytail: CI never sets SAGE_ENV; production import guards break TestClient fixtures
+    env -u SAGE_ENV PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
         "$SAGE_REPO/tests/test_pii_guard.py" \
         "$SAGE_REPO/tests/test_guard.py" \
         "$SAGE_REPO/tests/test_sage_auth.py" \
@@ -173,7 +174,7 @@ if [ "$FULL" -eq 1 ]; then
     fi
 
     section "7. CI pytest suite (live DB)"
-    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
+    env -u SAGE_ENV PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
         "$SAGE_REPO/tests/test_guard.py" \
         "$SAGE_REPO/tests/test_pii_guard.py" \
         "$SAGE_REPO/tests/test_migrate_hotfix.py" \
