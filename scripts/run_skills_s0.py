@@ -8,7 +8,7 @@ Usage:
     SAGE_DSN=postgresql://sage_app@... \\
         python scripts/run_skills_s0.py --profile <uuid> --json s0-report.json
 
-    python scripts/run_skills_s0.py --profile <uuid>   # human-readable summary
+    python scripts/run_skills_s0.py --all-profiles --json s0-all.json
 
 Outputs:
     - proposal count (denominator for PRD §7.1)
@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from export_skills import MIN_INSTRUCTIONS, collect  # noqa: E402
+from export_skills import MIN_INSTRUCTIONS, collect, fetch_profile_ids  # noqa: E402
 
 import asyncpg  # noqa: E402
 
@@ -86,7 +86,9 @@ async def measure(dsn: str, profile_id: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="S0 measurement for skills kill criteria")
-    ap.add_argument("--profile", required=True, help="profile UUID")
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument("--profile", help="profile UUID")
+    group.add_argument("--all-profiles", action="store_true", help="measure every profile")
     ap.add_argument("--dsn", default=os.getenv("SAGE_DSN"), help="defaults to SAGE_DSN")
     ap.add_argument("--json", dest="json_path", type=Path, help="write full report JSON")
     ap.add_argument("--seed", type=int, default=42, help="RNG seed for C1 shuffle (reproducible)")
@@ -97,18 +99,37 @@ def main() -> int:
         return 1
 
     random.seed(args.seed)
-    report = asyncio.run(measure(args.dsn, args.profile))
+    profile_ids = (
+        asyncio.run(fetch_profile_ids(args.dsn))
+        if args.all_profiles
+        else [args.profile]  # type: ignore[list-item]
+    )
+    if not profile_ids:
+        print("no profiles found", file=sys.stderr)
+        return 1
 
-    print(f"S0 report profile={args.profile}")
-    print(f"  proposed={report['proposed_count']}  skipped={report['skipped_count']}  "
-          f"(min_instructions={MIN_INSTRUCTIONS})")
-    for p in report["proposed"]:
-        print(f"  + {p['title']!r} ({p['instruction_count']} instructions)")
-    for s in report["skipped"]:
-        print(f"  - skip {s['title']!r} ({s['instruction_count']} instructions)")
+    reports = [asyncio.run(measure(args.dsn, pid)) for pid in profile_ids]
+    report = reports[0] if len(reports) == 1 else {"profiles": reports}
 
-    if report["proposed_count"] > 12:
-        print("\nWARN: proposed_count > 12 — PRD §7.1 likely FAIL even if 3 score >=4", file=sys.stderr)
+    if len(reports) == 1:
+        pid = profile_ids[0]
+        print(f"S0 report profile={pid}")
+        print(f"  proposed={report['proposed_count']}  skipped={report['skipped_count']}  "
+              f"(min_instructions={MIN_INSTRUCTIONS})")
+        for p in report["proposed"]:
+            print(f"  + {p['title']!r} ({p['instruction_count']} instructions)")
+        for s in report["skipped"]:
+            print(f"  - skip {s['title']!r} ({s['instruction_count']} instructions)")
+
+        if report["proposed_count"] > 12:
+            print("\nWARN: proposed_count > 12 — PRD §7.1 likely FAIL even if 3 score >=4", file=sys.stderr)
+    else:
+        total_proposed = sum(r["proposed_count"] for r in reports)
+        print(f"S0 report profiles={len(reports)}  total_proposed={total_proposed}")
+        for r in reports:
+            print(f"  {r['profile_id']}: proposed={r['proposed_count']} skipped={r['skipped_count']}")
+            if r["proposed_count"] > 12:
+                print(f"    WARN: proposed_count > 12 for {r['profile_id']}", file=sys.stderr)
 
     if args.json_path:
         args.json_path.parent.mkdir(parents=True, exist_ok=True)

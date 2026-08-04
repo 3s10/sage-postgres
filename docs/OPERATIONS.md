@@ -63,7 +63,7 @@ Alert if `connections` approaches `max_connections` (default 100). **Add PgBounc
 | Index bloat check | Query `pg_stat_user_indexes` for idx_scan vs seq_scan on `facts` |
 | Slow queries | Enable `pg_stat_statements`, review top 10 by mean time |
 | Backup verify | Restore latest dump to staging DB, run Gate 01 |
-| Gate smoke test | `.venv/bin/python tests/run_all_gates.py` |
+| Gate smoke test | Restart `sage-mcp` after any `src/` pull, then `.venv/bin/python tests/run_all_gates.py` |
 | Review logs | `journalctl -u sage-mcp --since "7 days ago"` for 5xx patterns |
 
 ### HNSW index maintenance
@@ -231,6 +231,16 @@ location /api/v1/inspect {
 
 The page is served with `Content-Security-Policy: default-src 'none'` and contains no
 JavaScript. Everything it shows is stored, untrusted text — displayed, never executed.
+
+### Auth-failure rate limit and `X-Forwarded-For` (R9)
+
+Failed-auth throttling keys off client IP via `_client_ip()`. When the TCP peer is listed in
+`SAGE_TRUSTED_PROXY_IPS` (default `127.0.0.1,::1`), SAGE reads the **rightmost** hop from
+`X-Forwarded-For` / `X-Real-IP` — the address nginx appended with `$proxy_add_x_forwarded_for`
+(the peer nginx actually saw). Leftmost hops are client-supplied and must not be trusted when
+nginx appends rather than replaces.
+
+Canonical config: `config/sage_nginx.conf` (`proxy_set_header X-Real-IP $remote_addr`).
 
 ### Recommended additions (software changes)
 

@@ -50,12 +50,20 @@ Schedule via cron or systemd timer. Alert on any failure.
 
 ### Tier 2 — Validation gates (weekly / after any deploy)
 
+**Restart first.** Gates hit live HTTP; uvicorn keeps old code until restarted.
+
 ```bash
 cd ~/sage-postgres
+git pull origin main
+systemctl --user restart sage-mcp.service
+sleep 2
+
 set -a; source .env; set +a
 export SAGE_TEST_DSN="${SAGE_TEST_DSN:-$SAGE_DSN}"
 .venv/bin/python tests/run_all_gates.py --require-live
 ```
+
+Or use `bash scripts/verify_host.sh --full` (includes start-time vs `src/` commit check in section 3).
 
 All 12 gates must **PASS** (not SKIP). This is what CI and your upgrade run used.
 
@@ -85,6 +93,10 @@ set -a; source .env; set +a
 export SAGE_TEST_DSN="$SAGE_DSN"
 export SAGE_SCHEMA_DSN="$SAGE_SCHEMA_DSN"
 
+# CI never sets SAGE_ENV=production — TestClient imports sage_mcp_server at import
+# time; production guards (store embedding verify, budget_chars=0) reject fixtures.
+unset SAGE_ENV
+
 PYTHONPATH=src .venv/bin/python -m pytest \
   tests/test_guard.py \
   tests/test_pii_guard.py \
@@ -111,9 +123,11 @@ Or run everything via:
 bash scripts/verify_host.sh --full
 ```
 
+> **SAGE_ENV:** `verify_host.sh --full` unsets `SAGE_ENV` before pytest (matches CI). Gates use your `.env` and hit the live systemd service. Do not `source .env` and run `pytest` without `unset SAGE_ENV` on production hosts — import-time guards reject synthetic fixture embeddings.
+
 ### Tier 4 — Hermes end-to-end (after agent config changes)
 
-**CLI path** (manual agent simulation):
+See **`client/hermes/INSTALL.md`** for install/update. Quick recall test:
 
 ```bash
 MARKER="e2e-$(date +%s)"

@@ -25,10 +25,12 @@ Copy-Item "$SrcDir\__init__.py" "$PluginDir\__init__.py" -Force
 Copy-Item "$SrcDir\plugin.yaml" "$PluginDir\plugin.yaml" -Force
 
 Write-Host ""
-Write-Host "Done. Set memory.provider: sage-postgres in your Hermes config and restart."
+Write-Host "Done. Next steps:"
+Write-Host "  1. Edit sage.env if needed (SAGE_BASE_URL, SAGE_API_KEY, SAGE_AGENT_ID)"
+Write-Host "  2. hermes config set memory.provider sage-postgres"
+Write-Host "  3. Restart the Hermes agent / gateway"
 Write-Host ""
-Write-Host "If you create sage.env, restrict permissions:"
-Write-Host "  icacls `"$env:USERPROFILE\.hermes\sage.env`" /inheritance:r /grant:r `"${env:USERNAME}:(R)`""
-Write-Host ""
-Write-Host "Verify with:"
+Write-Host "Verify:"
 Write-Host "  hermes memory status"
+Write-Host ""
+Write-Host "Full guide: client/hermes/INSTALL.md"

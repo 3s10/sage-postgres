@@ -53,5 +53,13 @@ else
 fi
 
 echo
-echo "Done. Verify with:"
+echo "Done. Next steps:"
+echo "  1. Edit $HERMES/sage.env if needed (SAGE_BASE_URL, SAGE_API_KEY, SAGE_AGENT_ID)"
+echo "  2. hermes config set memory.provider sage-postgres"
+echo "  3. Restart Hermes (e.g. systemctl --user restart hermes-gateway.service)"
+echo
+echo "Verify:"
 echo "  $HERMES/bin/sage-memory health"
+echo "  hermes memory status"
+echo
+echo "Update later: bash client/hermes/update_connector.sh  (see client/hermes/INSTALL.md)"

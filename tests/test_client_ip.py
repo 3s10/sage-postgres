@@ -22,6 +22,12 @@ def test_xff_ignored_when_peer_not_trusted_proxy():
     assert _client_ip(req) == "203.0.113.5"
 
 
-def test_xff_honored_from_loopback_proxy():
+def test_xff_uses_rightmost_hop_from_trusted_proxy():
+    """R9: rightmost hop is what nginx appended ($proxy_add_x_forwarded_for)."""
     req = _req("127.0.0.1", {"x-forwarded-for": "198.51.100.9, 10.0.0.1"})
-    assert _client_ip(req) == "198.51.100.9"
+    assert _client_ip(req) == "10.0.0.1"
+
+
+def test_xff_spoof_prefix_ignored():
+    req = _req("127.0.0.1", {"x-forwarded-for": "1.2.3.4, 203.0.113.50"})
+    assert _client_ip(req) == "203.0.113.50"

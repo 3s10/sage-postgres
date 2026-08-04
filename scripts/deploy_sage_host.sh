@@ -30,7 +30,8 @@ main() {
     source .env
     for f in schema/09_fts.sql schema/10_records.sql schema/11_tracks.sql \
              schema/12_worker_helpers.sql schema/13_checkpoint_message_id.sql \
-             schema/14_napmem_grants.sql; do
+             schema/14_napmem_grants.sql schema/15_profile_id_grant.sql \
+             schema/16_rate_limit.sql; do
         echo "-- $f"
         psql "$SAGE_SCHEMA_DSN" -v ON_ERROR_STOP=1 -q -f "$f"
     done

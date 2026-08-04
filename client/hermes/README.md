@@ -1,5 +1,7 @@
 # Hermes Client — SAGE Memory Connector
 
+**Install / update:** see **[INSTALL.md](INSTALL.md)** for step-by-step Linux, Windows, and update flows.
+
 Connects a Hermes agent to a running SAGE server. The connector is a small CLI
 (`sage-memory`) plus a Hermes plugin manifest and an agent-facing skill; the
 agent calls the CLI through its terminal tool. Embeddings are computed

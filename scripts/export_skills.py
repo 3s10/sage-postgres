@@ -220,6 +220,16 @@ async def collect(conn: asyncpg.Connection, profile_id: str) -> list[dict]:
     return out
 
 
+async def fetch_profile_ids(dsn: str) -> list[str]:
+    """All profile UUIDs via list_profile_ids() — sage_app cannot SELECT created_at."""
+    conn = await asyncpg.connect(dsn)
+    try:
+        rows = await conn.fetch("SELECT list_profile_ids()")
+        return [str(r["list_profile_ids"]) for r in rows]
+    finally:
+        await conn.close()
+
+
 async def run(dsn: str, profiles: list[str], out_dir: Path, write: bool) -> int:
     """Export skills for each profile; returns the number of files planned/written."""
     conn = await asyncpg.connect(dsn)
@@ -266,15 +276,7 @@ def main() -> int:
         print("no DSN: pass --dsn or set SAGE_DSN", file=sys.stderr)
         return 1
 
-    async def _profiles(dsn: str) -> list[str]:
-        conn = await asyncpg.connect(dsn)
-        try:
-            rows = await conn.fetch("SELECT id FROM profiles ORDER BY created_at")
-            return [str(r["id"]) for r in rows]
-        finally:
-            await conn.close()
-
-    profiles = [args.profile] if args.profile else asyncio.run(_profiles(args.dsn))
+    profiles = [args.profile] if args.profile else asyncio.run(fetch_profile_ids(args.dsn))
     if not profiles:
         print("no profiles found", file=sys.stderr)
         return 1

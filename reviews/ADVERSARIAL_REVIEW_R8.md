@@ -1,55 +1,53 @@
 # Adversarial Review R8 — SAGE PostgreSQL @ `78119cb`
 
-**Date:** 2026-08-03  
+**Date:** 2026-08-03 (review) · **Status:** **MERGED** 2026-08-04 (`main` @ `fa57fb5`)  
 **Repo:** `3s10/sage-postgres`  
 **Scope:** Full codebase + Hermes MemoryProvider integration  
 **Methods:** jCodemunch index, security audit subagent, code health metrics
 
-## Verdict
+> **Follow-on:** R9 council backlog addressed in PR #69 (embeddings/XFF) and R9 backlog PR (atomic rate limits, context assembly). See [`docs/napmem/FIX_PLAN_R9.md`](../docs/napmem/FIX_PLAN_R9.md).
 
-**REQUEST CHANGES** — no critical RLS bypass or SQL injection found; **4 code PRs**
-required before production hardening is complete. Hermes direct plugin memory is
-**already functional**; procedural skills remain future work (Phase S0 gated).
+## Verdict (historical)
+
+**REQUEST CHANGES** — at review time. All R8 code PRs (#59–#68) and R9 P0 items are now on `main`.
 
 ---
 
-## Executive summary
+## Executive summary (updated)
 
 | Axis | Grade | Notes |
 |---|---|---|
-| Security | B+ | Strong RLS + parameterized SQL; gaps in key lifecycle and prod guards |
-| Simplicity | B | 947 symbols, avg complexity 3.6; `memory_context` is the hotspot (CC=53) |
+| Security | A− | R8 guards + R9 embedding/XFF hardening on `main` |
+| Simplicity | B+ | `sage_inspect`, `sage_config`, `sage_embeddings`, `sage_context` extracted |
 | Hermes plugin | **Ready** | `SagePostgresMemoryProvider` implements full contract |
-| Documentation | A- | R7 guides exist; R8 train adds junior-dev rebuild docs |
+| Documentation | A | R8 junior guides + OPERATIONS updates |
 
 ---
 
 ## Findings (severity-ranked)
 
-### High — fixed in R8 train
+### High — fixed (R8 train + R9)
 
-| ID | Finding | Fix PR |
+| ID | Finding | Resolution |
 |---|---|---|
-| R8-S1 | Production allows PII off, verify off, non-loopback bind, uncapped export | #59 |
-| R8-S2 | Store accepts zero embeddings; search rejects them | #61 |
-| R8-R1 | Message endpoints rely on RLS alone for tenant scope | #60 |
-| R8-H1 | Hermes client: no sage.env permission check; profile doc lacks untrusted banner | #62 |
+| R8-S1 | Production guards | #59, `sage_config.py` |
+| R8-S2 | Zero embeddings on store | #61, `sage_embeddings.py` (R9) |
+| R8-R1 | Message SQL tenant scope | #60 |
+| R8-H1 | Hermes client hardening | #63 |
+| R8-S3 | API key lifecycle | #64 IoC CLI `sage_admin.py` |
+| R8-S4 | Shared rate limits | #65 Postgres backend; R9 atomic admit |
+| R8-S5 | Skills S0 baseline | #66 runner + rubric (scores pending) |
 
-### High — deferred
-
-| ID | Finding | Recommendation |
-|---|---|---|
-| R8-S3 | No API key rotation/revocation | Add `POST /api/v1/profile/rotate-key` + audit log |
-| R8-S4 | In-memory rate limits not multi-instance safe | Redis/nginx shared limiter for horizontal scale |
-
-### Medium
+### Medium — status
 
 | Finding | Status |
 |---|---|
-| Embedding verify can be disabled in prod | **Fixed** by R8-S1 startup guard |
-| Prompt injection via stored memory | Partially mitigated (`stored_untrusted` + banners); skills amplify risk → Phase S |
-| `verify_api_key` returns hash to app memory | Documented ceiling (R3-S3); long-term: verify in Postgres |
-| Attachment PII scan 64 KiB bound | Accept for v2; document in OPERATIONS |
+| Embedding verify disabled in prod | **Fixed** (R8-S1) |
+| Prompt injection via stored memory | Mitigated (`stored_untrusted` + banners); skills → Phase S |
+| `verify_api_key` hash in app memory | Documented ceiling (R3-S3) |
+| Attachment PII scan 64 KiB bound | Accepted; see OPERATIONS |
+| XFF spoofing | **Fixed** R9 rightmost hop + nginx docs |
+| `memory_context` complexity | **Reduced** R9 `sage_context.assemble_context_payload` |
 
 ### Positive observations
 
@@ -79,22 +77,23 @@ Required client deps: `sentence-transformers`, Hermes `agent.memory_provider` ba
 
 **Further development recommended (not blocking):**
 
-1. Procedural memory / skills (`docs/skills/PRD.md`) — only capability gap vs Tencent comparison
-2. API key lifecycle (rotate/revoke)
-3. Split `sage_mcp_server.py` inspect/HTML from API routes (debuggability; optional)
+1. Procedural memory / skills (`docs/skills/PRD.md`) — S0 baseline landed; live scores pending
+2. ~~API key lifecycle~~ → IoC CLI `scripts/sage_admin.py` (#64)
+3. ~~Split inspect/HTML~~ → `sage_inspect.py` (#67)
+4. ~~Production guards module~~ → `sage_config.py` (#68)
+5. ~~Embedding boundaries~~ → `sage_embeddings.py` (#69)
 
 ---
 
-## Refactoring plan (simplicity / debuggability)
+## Refactoring plan — completed / continued in R9
 
-Priority order if continuing after R8:
-
-| Step | Change | Why |
+| Step | Change | Status |
 |---|---|---|
-| 1 | Extract `sage_inspect.py` from `sage_mcp_server.py` (~200 lines HTML) | Cuts hotspot file; inspect is ops-only |
-| 2 | Move production guards to `sage_config.py` | Single place for env validation |
-| 3 | Keep `sage_retrieval.py` pattern — already done in R7-C5 | Good separation |
-| 4 | Do **not** split consolidate further until skills land | Worker cohesion matters for extraction stage |
+| 1 | Extract `sage_inspect.py` | **Done** #67 |
+| 2 | Move production guards to `sage_config.py` | **Done** #68 |
+| 3 | Keep `sage_retrieval.py` pattern | Done R7-C5 |
+| 4 | Do not split consolidate until skills land | Still deferred |
+| 5 | `sage_embeddings.py` + `sage_context.py` assembly | **Done** R9 #69 + backlog |
 
 ---
 

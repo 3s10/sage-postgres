@@ -122,6 +122,28 @@ if command -v pg_isready >/dev/null; then
     pg_isready -h localhost -p 5432 >/dev/null && pass "PostgreSQL accepting connections" || fail "PostgreSQL not ready"
 fi
 
+# uvicorn is not --reload: git pull updates disk but not the in-memory process.
+if command -v systemctl >/dev/null; then
+    if systemctl --user is-active --quiet sage-mcp.service 2>/dev/null; then
+        SRC_COMMIT_EPOCH="$(git log -1 --format=%ct -- src/ 2>/dev/null || echo 0)"
+        SVC_START_STR="$(systemctl --user show sage-mcp.service -p ActiveEnterTimestamp --value 2>/dev/null || true)"
+        if [ -n "$SVC_START_STR" ] && [ "${SRC_COMMIT_EPOCH:-0}" -gt 0 ]; then
+            SVC_EPOCH="$(date -d "$SVC_START_STR" +%s 2>/dev/null || true)"
+            if [ -n "$SVC_EPOCH" ] && [ "$SVC_EPOCH" -lt "$SRC_COMMIT_EPOCH" ]; then
+                fail "sage-mcp started before latest src/ commit — stale code in memory; run: systemctl --user restart sage-mcp.service"
+            else
+                pass "sage-mcp process started after latest src/ commit"
+            fi
+        else
+            warn "could not compare sage-mcp start time to src/ commit (missing timestamp)"
+        fi
+    elif systemctl is-active --quiet sage-mcp.service 2>/dev/null; then
+        warn "sage-mcp runs as system unit — compare start time manually after git pull"
+    else
+        warn "sage-mcp.service not active under systemctl --user (health curl may still pass via another supervisor)"
+    fi
+fi
+
 section "4. Hermes connector"
 if [ -x "$HERMES_DIR/bin/sage-memory" ]; then
     pass "sage-memory CLI installed"
@@ -147,7 +169,8 @@ fi
 
 section "5. Quick pytest (offline)"
 if [ -x "$SAGE_REPO/.venv/bin/pytest" ]; then
-    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
+    # ponytail: CI never sets SAGE_ENV; production import guards break TestClient fixtures
+    env -u SAGE_ENV PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
         "$SAGE_REPO/tests/test_pii_guard.py" \
         "$SAGE_REPO/tests/test_guard.py" \
         "$SAGE_REPO/tests/test_sage_auth.py" \
@@ -173,7 +196,7 @@ if [ "$FULL" -eq 1 ]; then
     fi
 
     section "7. CI pytest suite (live DB)"
-    PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
+    env -u SAGE_ENV PYTHONPATH="$SAGE_REPO/src" "$SAGE_REPO/.venv/bin/pytest" \
         "$SAGE_REPO/tests/test_guard.py" \
         "$SAGE_REPO/tests/test_pii_guard.py" \
         "$SAGE_REPO/tests/test_migrate_hotfix.py" \

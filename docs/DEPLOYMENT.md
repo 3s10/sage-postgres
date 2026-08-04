@@ -219,8 +219,8 @@ For production, use an internal CA (step-ca, cfssl) and distribute trust to agen
 ## 8. Hermes Agent Configuration
 
 A ready-made connector (CLI + Hermes plugin + skill + installer) ships in
-**`client/hermes/`** — see `client/hermes/README.md` for Linux and Windows
-install steps. On each agent VM:
+**`client/hermes/`** — see **`client/hermes/INSTALL.md`** for install/update steps and
+`client/hermes/README.md` for usage. On each agent VM:
 
 ```bash
 bash client/hermes/install_connector.sh
@@ -253,15 +253,47 @@ search/store calls.
 cd /opt/sage-mcp
 .venv/bin/pip install -r src/requirements-migrate.txt requests
 
-export SAGE_DSN="postgresql://sage_app:CHANGE_ME_app@localhost/sage"
-export SAGE_SCHEMA_DSN="postgresql://postgres@localhost/sage"
-export SAGE_BASE_URL="https://127.0.0.1:8743"
-export SAGE_API_KEY="<api-key>"
+set -a && source .env && set +a
+export SAGE_DSN SAGE_SCHEMA_DSN SAGE_BASE_URL SAGE_API_KEY
 
 .venv/bin/python tests/run_all_gates.py --require-live
 ```
 
 All gates must **PASS** (not SKIP) before production cutover.
+
+**Pytest on the host** (full suite — separate from gates):
+
+```bash
+set -a && source .env && set +a
+export PYTHONPATH=src
+export SAGE_TEST_DSN="${SAGE_TEST_DSN:-$SAGE_DSN}"
+unset SAGE_ENV   # required: CI never sets this; production import guards break fixtures
+.venv/bin/python -m pytest -q
+```
+
+Expect ~300 passed, ~36 skipped. Production-only behavior is covered by `tests/test_production_guards.py` (explicit monkeypatch).
+
+---
+
+## 9b. Code updates (git pull without full redeploy)
+
+Uvicorn does **not** auto-reload. After any pull that touches `src/` (or dependencies), restart the service **before** running gates or trusting HTTP behavior:
+
+```bash
+cd ~/sage-postgres   # or /opt/sage-mcp
+git pull origin main
+
+# Schema first if migrations changed, then restart (see scripts/deploy_sage_host.sh)
+systemctl --user restart sage-mcp.service
+sleep 2
+curl -sf http://127.0.0.1:8744/health
+
+bash scripts/verify_host.sh --full
+```
+
+`verify_host.sh` section 3 compares `sage-mcp` start time to the latest commit touching `src/` and **fails** if the process is older (stale in-memory code).
+
+Prefer `bash scripts/deploy_sage_host.sh` when NapMem migrations may have changed — it applies schema then restarts in the correct order.
 
 ---
 
