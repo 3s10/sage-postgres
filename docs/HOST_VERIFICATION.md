@@ -127,7 +127,7 @@ bash scripts/verify_host.sh --full
 
 ### Tier 4 — Hermes end-to-end (after agent config changes)
 
-**CLI path** (manual agent simulation):
+See **`client/hermes/INSTALL.md`** for install/update. Quick recall test:
 
 ```bash
 MARKER="e2e-$(date +%s)"
