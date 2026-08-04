@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from export_skills import MIN_INSTRUCTIONS, collect  # noqa: E402
+from export_skills import MIN_INSTRUCTIONS, collect, fetch_profile_ids  # noqa: E402
 
 import asyncpg  # noqa: E402
 
@@ -44,15 +44,6 @@ def _variants(instructions: list[str]) -> dict:
         "c1_shuffled": c1,
         "c2_recency": c2,
     }
-
-
-async def _profile_ids(dsn: str) -> list[str]:
-    conn = await asyncpg.connect(dsn)
-    try:
-        rows = await conn.fetch("SELECT id FROM profiles ORDER BY created_at")
-        return [str(r["id"]) for r in rows]
-    finally:
-        await conn.close()
 
 
 async def measure(dsn: str, profile_id: str) -> dict:
@@ -109,7 +100,7 @@ def main() -> int:
 
     random.seed(args.seed)
     profile_ids = (
-        asyncio.run(_profile_ids(args.dsn))
+        asyncio.run(fetch_profile_ids(args.dsn))
         if args.all_profiles
         else [args.profile]  # type: ignore[list-item]
     )
