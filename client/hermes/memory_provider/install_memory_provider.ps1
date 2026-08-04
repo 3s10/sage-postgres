@@ -27,5 +27,8 @@ Copy-Item "$SrcDir\plugin.yaml" "$PluginDir\plugin.yaml" -Force
 Write-Host ""
 Write-Host "Done. Set memory.provider: sage-postgres in your Hermes config and restart."
 Write-Host ""
+Write-Host "If you create sage.env, restrict permissions:"
+Write-Host "  icacls `"$env:USERPROFILE\.hermes\sage.env`" /inheritance:r /grant:r `"${env:USERNAME}:(R)`""
+Write-Host ""
 Write-Host "Verify with:"
 Write-Host "  hermes memory status"
