@@ -50,12 +50,20 @@ Schedule via cron or systemd timer. Alert on any failure.
 
 ### Tier 2 — Validation gates (weekly / after any deploy)
 
+**Restart first.** Gates hit live HTTP; uvicorn keeps old code until restarted.
+
 ```bash
 cd ~/sage-postgres
+git pull origin main
+systemctl --user restart sage-mcp.service
+sleep 2
+
 set -a; source .env; set +a
 export SAGE_TEST_DSN="${SAGE_TEST_DSN:-$SAGE_DSN}"
 .venv/bin/python tests/run_all_gates.py --require-live
 ```
+
+Or use `bash scripts/verify_host.sh --full` (includes start-time vs `src/` commit check in section 3).
 
 All 12 gates must **PASS** (not SKIP). This is what CI and your upgrade run used.
 

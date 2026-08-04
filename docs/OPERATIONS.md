@@ -63,7 +63,7 @@ Alert if `connections` approaches `max_connections` (default 100). **Add PgBounc
 | Index bloat check | Query `pg_stat_user_indexes` for idx_scan vs seq_scan on `facts` |
 | Slow queries | Enable `pg_stat_statements`, review top 10 by mean time |
 | Backup verify | Restore latest dump to staging DB, run Gate 01 |
-| Gate smoke test | `.venv/bin/python tests/run_all_gates.py` |
+| Gate smoke test | Restart `sage-mcp` after any `src/` pull, then `.venv/bin/python tests/run_all_gates.py` |
 | Review logs | `journalctl -u sage-mcp --since "7 days ago"` for 5xx patterns |
 
 ### HNSW index maintenance

@@ -275,6 +275,28 @@ Expect ~300 passed, ~36 skipped. Production-only behavior is covered by `tests/t
 
 ---
 
+## 9b. Code updates (git pull without full redeploy)
+
+Uvicorn does **not** auto-reload. After any pull that touches `src/` (or dependencies), restart the service **before** running gates or trusting HTTP behavior:
+
+```bash
+cd ~/sage-postgres   # or /opt/sage-mcp
+git pull origin main
+
+# Schema first if migrations changed, then restart (see scripts/deploy_sage_host.sh)
+systemctl --user restart sage-mcp.service
+sleep 2
+curl -sf http://127.0.0.1:8744/health
+
+bash scripts/verify_host.sh --full
+```
+
+`verify_host.sh` section 3 compares `sage-mcp` start time to the latest commit touching `src/` and **fails** if the process is older (stale in-memory code).
+
+Prefer `bash scripts/deploy_sage_host.sh` when NapMem migrations may have changed — it applies schema then restarts in the correct order.
+
+---
+
 ## 10. Optional: Migration from v1
 
 Copy v1 data to server, then:
