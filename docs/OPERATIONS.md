@@ -232,6 +232,16 @@ location /api/v1/inspect {
 The page is served with `Content-Security-Policy: default-src 'none'` and contains no
 JavaScript. Everything it shows is stored, untrusted text — displayed, never executed.
 
+### Auth-failure rate limit and `X-Forwarded-For` (R9)
+
+Failed-auth throttling keys off client IP via `_client_ip()`. When the TCP peer is listed in
+`SAGE_TRUSTED_PROXY_IPS` (default `127.0.0.1,::1`), SAGE reads the **rightmost** hop from
+`X-Forwarded-For` / `X-Real-IP` — the address nginx appended with `$proxy_add_x_forwarded_for`
+(the peer nginx actually saw). Leftmost hops are client-supplied and must not be trusted when
+nginx appends rather than replaces.
+
+Canonical config: `config/sage_nginx.conf` (`proxy_set_header X-Real-IP $remote_addr`).
+
 ### Recommended additions (software changes)
 
 | Addition | Benefit |

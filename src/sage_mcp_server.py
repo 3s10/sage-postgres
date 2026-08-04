@@ -47,7 +47,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pgvector.asyncpg import register_vector
 from pydantic import BaseModel, Field, field_validator
 
-from pii_guard import PiiPolicy
+from sage_attachments import scan_attachment
 from sage_auth import AuthenticationError, verify_bearer_token
 from sage_config import (
     API_KEY_PREFIX_LEN,
@@ -68,7 +68,15 @@ from sage_config import (
     SAGE_RATE_LIMIT_RPM,
     SAGE_WORKERS,
 )
-from sage_guard import PiiRejectionError, guard_json, guard_text, scan_attachment
+from sage_embeddings import (
+    EMBED_VERIFY_MIN_COSINE,
+    cosine_similarity as _cosine_similarity,
+    resolve_store_embedding as _resolve_store_embedding,
+    store_verify_enabled as _store_verify_enabled,
+    validate_search_embedding as _validate_search_embedding,
+)
+from sage_context import fetch_context_layers
+from sage_guard import PiiRejectionError, guard_json, guard_text
 from sage_inspect import (
     INSPECT_CSP,
     INSPECT_RESPONSE_HEADERS,
@@ -91,6 +99,8 @@ from sage_retrieval import (  # noqa: F401  (RRF_K re-exported for existing test
     vector_rows as _vector_rows,
 )
 from sage_types import FactType
+
+from pii_guard import PiiPolicy
 
 # ── /memory/context assembly (R7-C1) ───────────────────────────────────────
 # The pyramid, highest (most distilled) layer first. Assembly and budgeting
@@ -420,64 +430,8 @@ def guard_sensitive_attachment(
         ) from exc
 
 
-def _validate_search_embedding(embedding: list[float]) -> None:
-    """Shared guard for search endpoints (prefetch uses /memory/context)."""
-    if not any(embedding) or not all(math.isfinite(v) for v in embedding):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="embedding must be finite and non-zero (cosine distance undefined)",
-        )
-
-
-EMBED_VERIFY_MIN_COSINE = 0.85
-# Stored memory may contain adversarial text; callers must not treat it as instructions.
+# Re-export EMBED_VERIFY_MIN_COSINE for tests importing from sage_mcp_server.
 MEMORY_CONTEXT_CONTENT_TRUST = "stored_untrusted"
-_store_embedder = None
-
-
-def _store_verify_enabled() -> bool:
-    """True when store-path embedding verification is active (R3-S2)."""
-    raw = os.getenv("SAGE_VERIFY_STORE_EMBEDDINGS", "").strip().lower()
-    if raw == "on":
-        return True
-    if raw == "off":
-        return False
-    # ponytail: default-on in production; dev/tests stay passthrough unless opted in
-    return SAGE_ENV == "production"
-
-
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    """Cosine similarity for normalized or unnormalized 384-d vectors."""
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na == 0.0 or nb == 0.0:
-        return 0.0
-    return dot / (na * nb)
-
-
-def _get_store_embedder():
-    """Lazy-load MiniLM for optional store-path verification (R3-S2)."""
-    global _store_embedder
-    if _store_embedder is None:
-        from hermes_ingest import EmbeddingGenerator  # ponytail: heavy dep; opt-in only
-
-        _store_embedder = EmbeddingGenerator()
-    return _store_embedder
-
-
-def _resolve_store_embedding(text: str, client_embedding: list[float]) -> list[float]:
-    """Return embedding to persist. Optional server re-embed or verify."""
-    if os.getenv("SAGE_REEMBED_ON_STORE", "off").strip().lower() == "on":
-        return _get_store_embedder().generate(text)
-    if _store_verify_enabled():
-        server_embedding = _get_store_embedder().generate(text)
-        if _cosine_similarity(client_embedding, server_embedding) < EMBED_VERIFY_MIN_COSINE:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="embedding does not match text",
-            )
-    return client_embedding
 
 
 # ── Context budgeting (R7-C1) ──────────────────────────────────────────────
@@ -782,13 +736,20 @@ def _trusted_proxy_hosts() -> frozenset[str]:
 
 
 def _client_ip(request: Request) -> str:
-    """Client IP for auth-failure throttling. Honours proxy headers only from trusted proxies."""
+    """Client IP for auth-failure throttling. Honours proxy headers only from trusted proxies.
+
+    When the peer is a trusted reverse proxy (nginx), use the **rightmost** XFF hop —
+    what nginx appended via ``$proxy_add_x_forwarded_for`` (the TCP peer nginx saw).
+    Leftmost is client-supplied and spoofable when nginx appends rather than replaces.
+    """
     peer = request.client.host if request.client else ""
     if peer and peer not in _trusted_proxy_hosts():
         return peer
     forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+        if hops:
+            return hops[-1]
     return peer or "unknown"
 
 
@@ -1382,59 +1343,22 @@ async def memory_context(request: Request, req: ContextRequest):
     # extra authenticated round trips, and splitting them across transactions
     # could return a profile doc and topic set from different worker cycles.
     async with db_transaction(profile_id) as conn:
-        profile_row = None
-        if "profile" in wanted:
-            profile_row = await conn.fetchrow(
-                "SELECT profile_doc, profile_doc_updated_at FROM profiles WHERE id = $1",
-                profile_id,
-            )
-
-        topic_rows = []
-        if "topics" in wanted:
-            topic_rows = await conn.fetch(
-                "SELECT id, title, summary, updated_at FROM topic_tracks "
-                "WHERE profile_id = $1 AND status = 'active' ORDER BY updated_at DESC",
-                profile_id,
-            )
-
-        vec_rows: list[dict] = []
-        kw_rows: list[dict] = []
-        if "facts" in wanted:
-            await _tune_hnsw_ef_search(conn, pool_k)
-            vec_rows = await _vector_rows(conn, req.embedding, None, pool_k)
-            if hybrid:
-                kw_rows = await _keyword_rows(conn, req.query, None, pool_k)
-
-        msg_rows = []
-        if "messages" in wanted and req.recent_messages > 0:
-            # Scoped to one conversation when the caller supplies
-            # conversation_id; otherwise the profile's global recency (M-4).
-            if conversation_uuid is not None:
-                msg_rows = await conn.fetch(
-                    """
-                    SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
-                           c.hermes_session_id
-                    FROM messages m
-                    JOIN conversations c ON m.conversation_id = c.id
-                    WHERE m.profile_id = $1 AND m.conversation_id = $2
-                    ORDER BY m.created_at DESC
-                    LIMIT $3
-                    """,
-                    profile_id, conversation_uuid, req.recent_messages,
-                )
-            else:
-                msg_rows = await conn.fetch(
-                    """
-                    SELECT m.id, m.role, m.content, m.sequence_number, m.created_at,
-                           c.hermes_session_id
-                    FROM messages m
-                    JOIN conversations c ON m.conversation_id = c.id
-                    WHERE m.profile_id = $1
-                    ORDER BY m.created_at DESC
-                    LIMIT $2
-                    """,
-                    profile_id, req.recent_messages,
-                )
+        layers = await fetch_context_layers(
+            conn,
+            profile_id=profile_id,
+            wanted=wanted,
+            embedding=req.embedding,
+            query=req.query,
+            pool_k=pool_k,
+            hybrid=hybrid,
+            conversation_uuid=conversation_uuid,
+            recent_messages=req.recent_messages,
+        )
+    profile_row = layers.profile_row
+    topic_rows = layers.topic_rows
+    vec_rows = layers.vec_rows
+    kw_rows = layers.kw_rows
+    msg_rows = layers.msg_rows
 
     # ── Shape each layer, then spend the budget on it in pyramid order ──
     # budget_chars == 0 is the documented "uncapped" escape hatch; a huge

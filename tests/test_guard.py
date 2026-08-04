@@ -43,7 +43,7 @@ def test_guard_json_redacts_nested_pii():
 
 
 def test_scan_attachment_rejects_private_key():
-    from sage_guard import scan_attachment
+    from sage_attachments import scan_attachment
     from pii_guard import PiiPolicy
 
     with pytest.raises(sage_guard.PiiRejectionError):
@@ -56,7 +56,7 @@ def test_scan_attachment_rejects_private_key():
 
 
 def test_scan_attachment_rejects_text_pii():
-    from sage_guard import scan_attachment
+    from sage_attachments import scan_attachment
     from pii_guard import PiiPolicy
 
     with pytest.raises(sage_guard.PiiRejectionError):
