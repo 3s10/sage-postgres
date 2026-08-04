@@ -11,7 +11,7 @@ async def test_batch_store_uses_multiple_transactions_for_large_batch():
     import sage_mcp_server as srv
 
     facts = [
-        srv.StoreRequest(text=f"fact {i}", embedding=[float(i)] + [0.0] * 383)
+        srv.StoreRequest(text=f"fact {i}", embedding=[float(i + 1)] + [0.1] * 383)
         for i in range(25)
     ]
     req = srv.BatchStoreRequest(facts=facts)

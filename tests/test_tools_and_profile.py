@@ -42,7 +42,9 @@ def test_profile_doc_prepended(provider_mod, provider, monkeypatch):
         "/api/v1/memory/context": {"facts": [], "messages": []},
     })
     block = provider.prefetch("q")
-    assert block.startswith("## User Profile\n\nTristen runs a GRC pipeline.")
+    assert block.startswith("## User Profile\n\n")
+    assert provider_mod._UNTRUSTED_PROFILE_BANNER in block
+    assert "Tristen runs a GRC pipeline." in block
 
 
 def test_profile_doc_ttl_cached(provider_mod, provider, monkeypatch):
