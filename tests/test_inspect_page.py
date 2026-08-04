@@ -19,7 +19,7 @@ import pytest
 
 os.environ.setdefault("SAGE_DSN", "postgresql://sage_app@localhost/sage")
 
-from sage_mcp_server import (  # noqa: E402
+from sage_inspect import (  # noqa: E402
     INSPECT_CSP,
     INSPECT_TEXT_PREVIEW,
     _esc,
