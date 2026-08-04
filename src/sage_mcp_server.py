@@ -1983,11 +1983,11 @@ async def get_messages(
             """
             SELECT m.*
             FROM messages m
-            WHERE m.conversation_id = $1
+            WHERE m.conversation_id = $1 AND m.profile_id = $2::uuid
             ORDER BY m.sequence_number ASC
-            LIMIT $2 OFFSET $3
+            LIMIT $3 OFFSET $4
             """,
-            cid, limit, offset,
+            cid, profile_id, limit, offset,
         )
 
     return {
@@ -2032,16 +2032,20 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
     metadata = guard_sensitive_json(req.metadata, field="metadata")
 
     async with db_transaction(profile_id) as conn:
+        # Belt-and-braces: scope by profile_id even though RLS is set (R8-R1).
         conv = await conn.fetchrow(
-            "SELECT id FROM conversations WHERE id = $1 FOR UPDATE",
-            cid,
+            "SELECT id FROM conversations WHERE id = $1 AND profile_id = $2 FOR UPDATE",
+            cid, profile_id,
         )
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
         seq_row = await conn.fetchrow(
-            "SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq FROM messages WHERE conversation_id = $1",
-            cid,
+            """
+            SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq
+            FROM messages WHERE conversation_id = $1 AND profile_id = $2::uuid
+            """,
+            cid, profile_id,
         )
         seq = seq_row["next_seq"]
 
