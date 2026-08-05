@@ -106,6 +106,7 @@ from sage_retrieval import (  # noqa: F401  (RRF_K re-exported for existing test
     hybrid_enabled as _hybrid_enabled,
     hybrid_pool_k as _hybrid_pool_k,
     keyword_rows as _keyword_rows,
+    parallel_hybrid_arms as _parallel_hybrid_arms,
     rrf_merge as _rrf_merge,
     similarity_score as _similarity_score,
     tune_hnsw_ef_search as _tune_hnsw_ef_search,
@@ -992,12 +993,20 @@ async def memory_search(request: Request, req: SearchRequest):
     _validate_search_embedding(req.embedding)
     hybrid = _hybrid_enabled() and bool(req.query)
     pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
-    async with db_transaction(profile_id) as conn:
-        await _tune_hnsw_ef_search(conn, pool_k)
-        vec_rows = await _vector_rows(conn, req.embedding, req.fact_type, pool_k)
-        kw_rows = (
-            await _keyword_rows(conn, req.query, req.fact_type, pool_k) if hybrid else []
+    if hybrid:
+        vec_rows, kw_rows = await _parallel_hybrid_arms(
+            await get_pool(),
+            profile_id,
+            embedding=req.embedding,
+            query_text=req.query,
+            fact_type=req.fact_type,
+            pool_k=pool_k,
         )
+    else:
+        async with db_transaction(profile_id) as conn:
+            await _tune_hnsw_ef_search(conn, pool_k)
+            vec_rows = await _vector_rows(conn, req.embedding, req.fact_type, pool_k)
+        kw_rows = []
 
     merged = _rrf_merge(vec_rows, kw_rows, req.top_k) if hybrid else vec_rows
     results = [
@@ -1261,9 +1270,19 @@ async def memory_context(request: Request, req: ContextRequest):
     hybrid = _hybrid_enabled() and bool(req.query)
     pool_k = _hybrid_pool_k(req.top_k) if hybrid else req.top_k
 
-    # One transaction for all four layers: the upper layers used to cost two
-    # extra authenticated round trips, and splitting them across transactions
-    # could return a profile doc and topic set from different worker cycles.
+    fact_vec_rows = None
+    fact_kw_rows = None
+    if "facts" in wanted and hybrid:
+        fact_vec_rows, fact_kw_rows = await _parallel_hybrid_arms(
+            await get_pool(),
+            profile_id,
+            embedding=req.embedding,
+            query_text=req.query,
+            fact_type=None,
+            pool_k=pool_k,
+        )
+
+    # One transaction for remaining layers (and sequential facts when not hybrid).
     async with db_transaction(profile_id) as conn:
         layers = await fetch_context_layers(
             conn,
@@ -1275,6 +1294,8 @@ async def memory_context(request: Request, req: ContextRequest):
             hybrid=hybrid,
             conversation_uuid=conversation_uuid,
             recent_messages=req.recent_messages,
+            fact_vec_rows=fact_vec_rows,
+            fact_kw_rows=fact_kw_rows,
         )
 
     payload = assemble_context_payload(
