@@ -281,66 +281,54 @@ class SagePostgresMemoryProvider(MemoryProvider):
         """SAGE_TOOL_TIER from config: 'off' (default, no tools) or 'full'."""
         return (self._cfg or {}).get("SAGE_TOOL_TIER", "off").lower()
 
-    def _get_profile_doc(self) -> str:
-        """Phase 3: TTL-cached global profile doc; failures return last cached."""
-        if (
+    def _profile_cache_fresh(self) -> bool:
+        return (
             self._profile_doc_fetched_at is not None
             and time.monotonic() - self._profile_doc_fetched_at < PROFILE_DOC_TTL_S
-        ):
-            return self._profile_doc
-        try:
-            data = _request(self._cfg, "GET", "/api/v1/profile/doc")
-            self._profile_doc = (data.get("profile_doc") or "").strip()
-            self._profile_doc_fetched_at = time.monotonic()
-        except Exception as exc:
-            # R-R5: memory outages must be observable, but warn only once per
-            # session — this runs every turn and would otherwise spam the log.
-            if not self._prefetch_failure_logged:
-                logger.warning("SAGE prefetch failed (profile doc unavailable): %s", exc)
-                self._prefetch_failure_logged = True
-            logger.debug("SAGE profile doc fetch failed: %s", exc)
-        return self._profile_doc
+        )
+
+    def _cache_profile_from_context(self, data: Dict[str, Any]) -> None:
+        """Refresh TTL cache from a /memory/context profile layer when present."""
+        profile = data.get("profile")
+        if not isinstance(profile, dict):
+            return
+        text = (profile.get("text") or "").strip()
+        self._profile_doc = text
+        self._profile_doc_fetched_at = time.monotonic()
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Build the memory block injected before each agent turn.
-        
-        Pipeline (NapMem Phases 1+3): profile doc (TTL-cached) -> facts from
-        /memory/context filtered by PREFETCH_SIMILARITY_FLOOR and formatted
-        whole-fact-or-nothing under PREFETCH_TOTAL_BUDGET -> recent episodic
-        messages for recency. Any failure degrades to "" (warned once/session).
+
+        One HTTP call to /memory/context returns profile (when TTL expired),
+        facts, and recent messages. Profile is TTL-cached client-side so
+        subsequent turns skip the profile layer. Failures degrade to "".
         """
         if not self._cfg:
             return ""
         try:
             embedding = self._embed(query)
+            layers = ["facts", "messages"]
+            if not self._profile_cache_fresh():
+                layers = ["profile", "facts", "messages"]
             body: Dict[str, Any] = {
-                # query text enables server-side hybrid FTS (SAGE_HYBRID_SEARCH)
                 "query": query[:4096],
                 "embedding": embedding,
                 "top_k": 5,
-                # R7-C1: ask only for the layers this client formats itself.
-                # The profile doc is fetched separately by _get_profile_doc so
-                # it can be TTL-cached across turns (it changes once every ~50
-                # records); topic tracks are surfaced through the memory tools,
-                # not the prefetch block. Naming them here avoids paying for
-                # bytes we would discard.
-                "include_layers": ["facts", "messages"],
-                # Server-side ceiling. Deliberately larger than
-                # PREFETCH_TOTAL_BUDGET: this client applies a similarity floor
-                # first and then budgets, so it needs more candidates than it
-                # will keep. The server cap is the backstop, not the policy.
-                "budget_chars": PREFETCH_TOTAL_BUDGET * 3,
+                "include_layers": layers,
+                # Slight headroom above the client fact budget so similarity
+                # flooring can drop weak hits without under-filling.
+                "budget_chars": PREFETCH_TOTAL_BUDGET + PREFETCH_FACT_CAP,
                 "recent_messages": PREFETCH_RECENT_MESSAGES,
             }
             if self._conversation_id:
                 body["conversation_id"] = self._conversation_id
             data = _request(self._cfg, "POST", "/api/v1/memory/context", body)
+            if "profile" in data:
+                self._cache_profile_from_context(data)
 
             parts: List[str] = []
 
-            # Phase 3: always-on global context (capped at 2000 chars server-side;
-            # does not count against the fact budget).
-            doc = self._get_profile_doc()
+            doc = self._profile_doc.strip()
             if doc:
                 parts.append(
                     "## User Profile\n\n"
@@ -348,8 +336,6 @@ class SagePostgresMemoryProvider(MemoryProvider):
                     + doc
                 )
 
-            # Facts: similarity floor, then whole-fact budgeted formatting.
-            # Dropping a whole lower-ranked fact beats truncating mid-sentence.
             kept = [
                 f for f in data.get("facts", [])
                 if f.get("score") is None or f["score"] >= PREFETCH_SIMILARITY_FLOOR
@@ -371,8 +357,6 @@ class SagePostgresMemoryProvider(MemoryProvider):
                 if len(lines) > 2:
                     parts.append("\n".join(lines))
 
-            # Recency: recent episodic messages (session-scoped when a
-            # conversation_id exists, else profile-global).
             recent = data.get("messages", [])[-PREFETCH_RECENT_MESSAGES:]
             msg_lines = []
             for m in recent:
@@ -425,16 +409,21 @@ class SagePostgresMemoryProvider(MemoryProvider):
             return
         self._tool_calls_this_turn = 0
 
-        # Phase 2a: raw turns flow into the episodic store (layer 1). The
-        # consolidation worker extracts typed facts from here (Phase 2b).
+        # Phase 2a: one batch append for the user+assistant turn (single RTT).
         conv_id = self._ensure_conversation(session_id)
         if conv_id:
             try:
-                for role, content in (("user", user_content), ("assistant", assistant_content)):
-                    _request(self._cfg, "POST", f"/api/v1/conversations/{conv_id}/messages", {
-                        "role": role,
-                        "content": content,
-                    })
+                _request(
+                    self._cfg,
+                    "POST",
+                    f"/api/v1/conversations/{conv_id}/messages/batch",
+                    {
+                        "messages": [
+                            {"role": "user", "content": user_content},
+                            {"role": "assistant", "content": assistant_content},
+                        ],
+                    },
+                )
             except Exception as exc:
                 if not self._episodic_sync_failure_logged:
                     logger.warning("SAGE episodic sync failed (message append): %s", exc)
@@ -561,20 +550,21 @@ class SagePostgresMemoryProvider(MemoryProvider):
         content: str,
         metadata: Dict[str, Any] | None = None,
     ) -> None:
-        """Hermes explicit-memory hook: store a user-directed memory as a fact.
-        Unlike sync_turn blobs this is intentional content, kept at Phase 2c.
-        """
+        """Hermes explicit-memory hook: store a user-directed memory as a fact."""
         if not self._cfg or not content.strip():
             return
         try:
-            text = f"Memory write ({action} to {target}): {content}"
+            text = content.strip()
+            meta = dict(metadata or {})
+            meta.setdefault("action", action)
+            meta.setdefault("target", target)
             embedding = self._embed(text)
             _request(self._cfg, "POST", "/api/v1/memory/store", {
                 "text": text,
                 "embedding": embedding,
-                "fact_type": "agent_memory",
+                "fact_type": "fact",
                 "source": self._agent_id,
-                "metadata": metadata or {},
+                "metadata": meta,
             })
         except Exception as exc:
             logger.debug("SAGE on_memory_write failed: %s", exc)

@@ -38,12 +38,16 @@ def test_dual_write_default(provider_mod, provider, monkeypatch):
     provider.sync_turn("hello", "world", session_id="s1")
     paths = [c["path"] for c in calls]
     assert paths[0] == "/api/v1/conversations/ensure"
-    assert paths[1].endswith("/messages") and paths[2].endswith("/messages")
-    assert calls[1]["body"] == {"role": "user", "content": "hello"}
-    assert calls[2]["body"] == {"role": "assistant", "content": "world"}
-    # legacy turn-blob fact still written (dual-write) by default
-    assert paths[3] == "/api/v1/memory/store"
-    assert calls[3]["body"]["fact_type"] == "agent_memory"
+    assert paths[1].endswith("/messages/batch")
+    assert calls[1]["body"] == {
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ],
+    }
+    # legacy turn-blob fact still written (dual-write) by default on main
+    assert paths[2] == "/api/v1/memory/store"
+    assert calls[2]["body"]["fact_type"] == "agent_memory"
 
 
 def test_conversation_created_once(provider_mod, provider, monkeypatch):
@@ -58,7 +62,7 @@ def test_legacy_off_stops_blob_writes(provider_mod, provider, monkeypatch):
     calls = _capture(provider_mod, monkeypatch)
     provider.sync_turn("a", "b")
     assert all(c["path"] != "/api/v1/memory/store" for c in calls)
-    assert any(c["path"].endswith("/messages") for c in calls)
+    assert any(c["path"].endswith("/messages/batch") for c in calls)
 
 
 def test_legacy_on_logs_warning_once(provider_mod, provider, monkeypatch, caplog):
@@ -131,6 +135,11 @@ def test_ensure_sends_hermes_session_id(provider_mod, provider, monkeypatch):
 
 def test_initialize_resets_conversation_on_new_session(provider_mod, provider, monkeypatch):
     calls = _capture(provider_mod, monkeypatch, conv_id="aaaa")
+    monkeypatch.setattr(
+        provider_mod,
+        "_load_env",
+        lambda: {"SAGE_BASE_URL": "http://test", "SAGE_API_KEY": "k"},
+    )
     provider.initialize("session-one")
     provider.sync_turn("a", "b", session_id="session-one")
     assert len([c for c in calls if c["path"].endswith("/ensure")]) == 1

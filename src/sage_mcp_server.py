@@ -337,6 +337,12 @@ class AppendMessageRequest(BaseModel):
         return v
 
 
+class BatchAppendMessagesRequest(BaseModel):
+    """Append multiple messages in one authenticated round trip."""
+
+    messages: Annotated[list[AppendMessageRequest], Field(..., min_length=1, max_length=20)]
+
+
 class AttachmentUpload(BaseModel):
     """Upload a binary attachment to a message."""
 
@@ -1403,45 +1409,48 @@ async def get_messages(
     }
 
 
-@app.post("/api/v1/conversations/{conversation_id}/messages")
-async def append_message(request: Request, conversation_id: str, req: AppendMessageRequest):
-    """Append a message to a conversation."""
-    profile_id = await authenticate(request)
-    await check_rate_limit(profile_id)
+async def _append_messages_in_tx(
+    conn: asyncpg.Connection,
+    *,
+    cid: uuid.UUID,
+    profile_id: str,
+    messages: list[AppendMessageRequest],
+) -> list[dict]:
+    """Insert one or more messages under an open tenant transaction.
 
-    cid = parse_uuid(conversation_id, field="conversation_id")
-    content = guard_sensitive_text(req.content, field="content")
-    reasoning = guard_sensitive_text(req.reasoning, field="reasoning")
-    tool_call_id = guard_sensitive_text(req.tool_call_id, field="tool_call_id")
-    tool_name = guard_sensitive_text(req.tool_name, field="tool_name")
-    tool_calls = (
-        guard_sensitive_json(
-            [tc.model_dump() for tc in req.tool_calls],
-            field="tool_calls",
-        )
-        if req.tool_calls
-        else None
+    Locks the conversation row once, allocates contiguous sequence numbers,
+    and returns ``[{message_id, sequence_number, role}, ...]`` in order.
+    """
+    conv = await conn.fetchrow(
+        "SELECT id FROM conversations WHERE id = $1 AND profile_id = $2 FOR UPDATE",
+        cid, profile_id,
     )
-    metadata = guard_sensitive_json(req.metadata, field="metadata")
+    if not conv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
-    async with db_transaction(profile_id) as conn:
-        # Belt-and-braces: scope by profile_id even though RLS is set (R8-R1).
-        conv = await conn.fetchrow(
-            "SELECT id FROM conversations WHERE id = $1 AND profile_id = $2 FOR UPDATE",
-            cid, profile_id,
+    seq_row = await conn.fetchrow(
+        """
+        SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq
+        FROM messages WHERE conversation_id = $1 AND profile_id = $2::uuid
+        """,
+        cid, profile_id,
+    )
+    seq = seq_row["next_seq"]
+    created: list[dict] = []
+    for req in messages:
+        content = guard_sensitive_text(req.content, field="content")
+        reasoning = guard_sensitive_text(req.reasoning, field="reasoning")
+        tool_call_id = guard_sensitive_text(req.tool_call_id, field="tool_call_id")
+        tool_name = guard_sensitive_text(req.tool_name, field="tool_name")
+        tool_calls = (
+            guard_sensitive_json(
+                [tc.model_dump() for tc in req.tool_calls],
+                field="tool_calls",
+            )
+            if req.tool_calls
+            else None
         )
-        if not conv:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-
-        seq_row = await conn.fetchrow(
-            """
-            SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq
-            FROM messages WHERE conversation_id = $1 AND profile_id = $2::uuid
-            """,
-            cid, profile_id,
-        )
-        seq = seq_row["next_seq"]
-
+        metadata = guard_sensitive_json(req.metadata, field="metadata")
         msg_id = uuid.uuid4()
         await conn.execute(
             """
@@ -1454,8 +1463,46 @@ async def append_message(request: Request, conversation_id: str, req: AppendMess
             json.dumps(tool_calls) if tool_calls else None,
             req.token_count, reasoning, json.dumps(metadata),
         )
+        created.append({
+            "message_id": str(msg_id),
+            "sequence_number": seq,
+            "role": req.role,
+        })
+        seq += 1
+    return created
 
-    return {"message_id": str(msg_id), "sequence_number": seq}
+
+@app.post("/api/v1/conversations/{conversation_id}/messages")
+async def append_message(request: Request, conversation_id: str, req: AppendMessageRequest):
+    """Append a message to a conversation."""
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+
+    cid = parse_uuid(conversation_id, field="conversation_id")
+    async with db_transaction(profile_id) as conn:
+        created = await _append_messages_in_tx(
+            conn, cid=cid, profile_id=profile_id, messages=[req]
+        )
+    return {
+        "message_id": created[0]["message_id"],
+        "sequence_number": created[0]["sequence_number"],
+    }
+
+
+@app.post("/api/v1/conversations/{conversation_id}/messages/batch")
+async def append_messages_batch(
+    request: Request, conversation_id: str, req: BatchAppendMessagesRequest
+):
+    """Append up to 20 messages in one round trip (Hermes turn dual-write)."""
+    profile_id = await authenticate(request)
+    await check_rate_limit(profile_id)
+
+    cid = parse_uuid(conversation_id, field="conversation_id")
+    async with db_transaction(profile_id) as conn:
+        created = await _append_messages_in_tx(
+            conn, cid=cid, profile_id=profile_id, messages=req.messages
+        )
+    return {"messages": created, "count": len(created)}
 
 
 @app.post("/api/v1/conversations/{conversation_id}/messages/{message_id}/attachments")

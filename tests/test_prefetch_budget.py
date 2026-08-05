@@ -73,6 +73,10 @@ def test_uses_context_endpoint_and_sends_query(provider_mod, provider, monkeypat
     ctx = _context_call(calls)
     assert ctx["body"]["query"] == "what is alpha?"
     assert "conversation_id" not in ctx["body"]
+    assert ctx["body"]["include_layers"] == ["profile", "facts", "messages"]
+    assert ctx["body"]["budget_chars"] == (
+        provider_mod.PREFETCH_TOTAL_BUDGET + provider_mod.PREFETCH_FACT_CAP
+    )
 
 
 def test_long_fact_capped_not_200(provider_mod, provider, monkeypatch):
