@@ -34,6 +34,9 @@ SAFE_DB_FUNCTIONS = frozenset({
     # db_transaction in memory_store / memory_batch_store. SQL unchanged from
     # the inline versions it replaces.
     "src/sage_store.py::upsert_fact_with_embedding",
+    # PR #75: batch-append helper — only called with conn from db_transaction in
+    # append_message / append_messages_batch; FOR UPDATE lock + per-message insert.
+    "src/sage_mcp_server.py::_append_messages_in_tx",
 })
 
 # Files exempt from the lexical check because they use a different (audited)
