@@ -44,7 +44,7 @@ Rollback: `git checkout <prev-sha> && systemctl --user restart sage-mcp.service`
 
 ## Step 2 — Roll Phase 2a clients  (each agent host, ~1 min each)
 
-Windows (Tristen-Mini): `& "C:\Users\tristen\source\repos\sage-postgres\client\hermes\memory_provider\install_memory_provider.ps1"` (pull the repo first).
+Windows Hermes client: `& "<repo>\client\hermes\memory_provider\install_memory_provider.ps1"` (pull the repo first).
 Linux: `cd /home/<USER>/sage-postgres && bash client/hermes/install_connector.sh`.
 
 Effect: every turn now ALSO writes user+assistant messages to the episodic store

@@ -12,7 +12,7 @@
 
 ## Verified repo facts
 
-These were checked against the snapshot at `/home/tristen/projects/sage-postgres-local`:
+These were checked against the snapshot at `/path/to/sage-postgres-local`:
 
 - Pydantic v2 in use.
 - `sage_mcp_server.py` lines 65-67 declare:

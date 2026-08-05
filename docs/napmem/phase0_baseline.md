@@ -43,7 +43,7 @@ One JSON object per line:
 {"query": "...", "expect_substrings": ["..."], "category": "exact|paraphrase|negative|event_vs_preference|recency", "notes": "optional"}
 ```
 
-Minimum 30 queries across categories (see PRD §4). Tristen curates from real history; devs may draft candidates from ingested facts for review.
+Minimum 30 queries across categories (see PRD §4). The operator curates from real history; devs may draft candidates from ingested facts for review.
 
 Categories:
 
@@ -91,7 +91,7 @@ Paste output into `docs/napmem/baseline.md`. The `turns_last_7d` row is the deno
 
 ```bash
 python scripts/verify_hermes_memory_contract.py \
-  [--hermes-agent-path "C:/Users/tristen/AppData/Local/hermes/hermes-agent"]
+  [--hermes-agent-path "%LOCALAPPDATA%/hermes/hermes-agent"]
 ```
 
 Verifies:
