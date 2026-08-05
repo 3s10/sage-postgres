@@ -85,10 +85,12 @@ def hybrid_enabled() -> bool:
 def exclude_legacy() -> bool:
     """Whether to hide legacy ``agent_memory`` turn blobs (NapMem Phase 2c).
 
-    An explicit ``fact_type='agent_memory'`` request still returns them; this
-    only affects unfiltered retrieval.
+    Default **on**: turn blobs are retrieval noise once episodic dual-write and
+    typed extraction are in place. Set ``SAGE_EXCLUDE_LEGACY=off`` only when
+    intentionally searching the legacy corpus. An explicit
+    ``fact_type='agent_memory'`` request still returns them.
     """
-    return os.getenv("SAGE_EXCLUDE_LEGACY", "off").strip().lower() == "on"
+    return os.getenv("SAGE_EXCLUDE_LEGACY", "on").strip().lower() == "on"
 
 
 def fact_conditions(fact_type, params: list) -> str:
