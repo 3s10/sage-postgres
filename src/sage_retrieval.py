@@ -44,10 +44,13 @@ Everything here is either pure or takes an ``asyncpg.Connection``.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 
 import asyncpg
+
+from sage_db import set_tenant
 
 # Standard reciprocal-rank-fusion constant; the same value the NapMem paper uses.
 RRF_K = 60
@@ -134,18 +137,11 @@ async def vector_rows(
     fact_type,
     limit: int,
 ) -> list[dict]:
-    """Vector arm: pgvector cosine top-N.
+    """Vector arm: pgvector cosine top-N over *active* embeddings.
 
-    Args:
-        conn: connection inside an open transaction, with RLS context set.
-        embedding: 384-dim query vector.
-        fact_type: optional ``FactType`` filter.
-        limit: rows to return (``top_k``, or the per-arm pool under hybrid).
-
-    Returns:
-        Plain dicts with id/text/distance/fact_type/source. ``distance`` is
-        None when non-finite — a zero-norm stored vector yields NaN from the
-        ``<=>`` operator, and JSON has no NaN, so it must not reach the caller.
+    ``fe.active`` (schema 17) mirrors ``facts.status`` so the partial HNSW
+    index ``idx_fact_embeddings_384_hnsw_active`` can serve ANN without
+    pulling superseded vectors into the candidate set.
     """
     params: list = [embedding]
     query = (
@@ -154,7 +150,7 @@ async def vector_rows(
         "FROM facts f\n"
         "JOIN fact_embeddings_384 fe ON f.id = fe.fact_id\n"
     )
-    query += "WHERE " + fact_conditions(fact_type, params) + "\n"
+    query += "WHERE fe.active AND " + fact_conditions(fact_type, params) + "\n"
     params.append(limit)
     query += "ORDER BY fe.embedding <=> $1\n"
     query += "LIMIT $" + str(len(params)) + "\n"
@@ -268,3 +264,34 @@ def hybrid_pool_k(top_k: int) -> int:
         Rows to request from each arm before fusion.
     """
     return min(top_k * 4, 50)
+
+
+async def parallel_hybrid_arms(
+    pool: asyncpg.Pool,
+    profile_id: str,
+    *,
+    embedding: list[float],
+    query_text: str,
+    fact_type,
+    pool_k: int,
+) -> tuple[list[dict], list[dict]]:
+    """Run vector + FTS arms concurrently on two pooled connections.
+
+    Each arm sets its own transaction-local RLS tenant GUC. Faster than
+    sequential awaits on one connection when both arms are non-trivial.
+    """
+
+    async def _vector_arm() -> list[dict]:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await set_tenant(conn, profile_id)
+                await tune_hnsw_ef_search(conn, pool_k)
+                return await vector_rows(conn, embedding, fact_type, pool_k)
+
+    async def _keyword_arm() -> list[dict]:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await set_tenant(conn, profile_id)
+                return await keyword_rows(conn, query_text, fact_type, pool_k)
+
+    return await asyncio.gather(_vector_arm(), _keyword_arm())

@@ -120,6 +120,63 @@ class TestHybridPoolK:
         assert sage_retrieval.hybrid_pool_k(20) == 50
 
 
+@pytest.mark.asyncio
+async def test_parallel_hybrid_arms_uses_both_paths(monkeypatch):
+    calls = []
+
+    async def fake_vector(conn, embedding, fact_type, limit):
+        calls.append("vector")
+        return [{"id": "v", "text": "v", "distance": 0.1, "fact_type": "fact", "source": "t"}]
+
+    async def fake_keyword(conn, query_text, fact_type, limit):
+        calls.append("keyword")
+        return [{"id": "k", "text": "k", "distance": None, "fact_type": "fact", "source": "t"}]
+
+    async def fake_tune(conn, top_k):
+        return None
+
+    async def fake_set_tenant(conn, profile_id):
+        return None
+
+    class _Tx:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _Conn:
+        def transaction(self):
+            return _Tx()
+
+    class _Pool:
+        def acquire(self):
+            class _CM:
+                async def __aenter__(self_inner):
+                    return _Conn()
+
+                async def __aexit__(self_inner, *args):
+                    return False
+
+            return _CM()
+
+    monkeypatch.setattr(sage_retrieval, "vector_rows", fake_vector)
+    monkeypatch.setattr(sage_retrieval, "keyword_rows", fake_keyword)
+    monkeypatch.setattr(sage_retrieval, "tune_hnsw_ef_search", fake_tune)
+    monkeypatch.setattr(sage_retrieval, "set_tenant", fake_set_tenant)
+
+    vec, kw = await sage_retrieval.parallel_hybrid_arms(
+        _Pool(),
+        "00000000-0000-4000-8000-000000000001",
+        embedding=[0.0] * 384,
+        query_text="hello",
+        fact_type=None,
+        pool_k=10,
+    )
+    assert {c for c in calls} == {"vector", "keyword"}
+    assert vec[0]["id"] == "v" and kw[0]["id"] == "k"
+
+
 class TestFactConditions:
     def test_always_filters_to_active(self):
         assert "f.status = 'active'" in sage_retrieval.fact_conditions(None, [])
