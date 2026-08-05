@@ -64,7 +64,7 @@ Full write-up: `ADVERSARIAL_REVIEW.md`, remediation: `FIX_PLAN.md`, security: `S
 Phase 1 results above **remain valid** — review targets Phases 2–4 rollout readiness and CI reproducibility, not Phase 1 retrieval gains.
 
 **Client rollout (complete 2026-07-19):**
-- Windows Hermes (Tristen-Mini): installed via `install_memory_provider.ps1`; `memory.provider: sage-postgres` confirmed; live E2E prefetch verified against the deployed server.
+- Windows Hermes: installed via `install_memory_provider.ps1`; `memory.provider: sage-postgres` confirmed; live E2E prefetch verified against the deployed server.
 - Linux Hermes (<SAGE-HOST>): installed via `install_connector.sh` at `1c9dcd0` (A2A); `sage-postgres` was missing from `plugins.memory` in config.yaml — added, `hermes-gateway.service` restarted, provider now `active` in the default profile.
 - ~~Open item: infrastructure-admin profile~~ → resolved 2026-07-19: profile config mirrors default; `sage-postgres` active (the `hermes memory status` "NOT installed ✗" is a display quirk — the command's hardcoded plugin list predates custom plugins; both profiles show it).
 - `/api/v1/stats` landed @ `2b8fe35` (fixed embeddings table name; DB size labeled database-wide).
@@ -159,3 +159,51 @@ Closes remaining **code-fixable** R3 ceiling items without new PR train:
 | `scripts/verify_r3_deploy.sh` wired into deploy | deploy verification |
 
 **Still human/ops:** Step 3 extraction spike → worker → Phase 2c/5. **Still deferred:** R3-S3 (pg_argon2), R3-S4 (keychain), R3-P3 (Redis rate limits).
+
+---
+
+## Phase 5 — live verification 2026-08-05 (deployed `f3524df`)
+
+**Capture host:** Windows Hermes client on LAN → live SAGE HTTPS `:8743`.  
+**Deployed server SHA (approx):** host at `f3524df` / healthy `2.0.0`.  
+**Harness SHA:** `f3524df0f0972316c6d773e25b84c9994cea6e4a`  
+**Profile:** `hermes-windows` via `~/.hermes/sage.env` (no host IP or workstation name recorded in-repo).  
+**Raw JSON:** `docs/napmem/phase5-retrieval.json` (captured locally; commit when available without secrets).
+
+### Metrics vs Phase 0 baseline
+
+| Metric | Phase 0 | Phase 5 (live) | Target | Verdict |
+|---|---|---|---|---|
+| hit@5 (n=34) | 0.529 | **0.794** | ≥ 0.61 (+15% rel) | ✅ (+50% rel; matches Phase 1) |
+| precision@5 | 0.224 | **0.514** | ≥ 0.24 | ✅ |
+| empty-correct (negatives n=5) | 0.00 | **0.800** | ≥ 0.90 | ⚠️ short (4/5; one false positive) |
+| MRR | 0.418 | **0.466** | — | ✅ |
+| eval search p50 / p95 | 53 / 76 ms | 63 / 74 ms | no large regression | ✅ |
+| prefetch p50 / p95 (n=100) | 60 / 73.4 ms | **68.5 / 77.7 ms** | p95 ±10% of 73.4 | ✅ (≤ 80.7 ms) |
+| storage growth −30% | snapshot in baseline | _not re-run_ | −30% | ⬜ needs host `report_storage.sql` |
+| Hermes smoke store+search | — | PASS (score 0.919) | round-trip | ✅ |
+| `sage-postgres` provider | — | installed ✓ available ✓ | active | ✅ |
+
+Eval summary line: `hit@5=0.794 n=34 p50=63ms p95=74ms precision@5=0.514 mrr=0.466 empty_correct=0.800`
+
+### Remaining failures (7/34)
+
+| Query theme | Notes |
+|---|---|
+| CMMC physical access devices | CamelCase / FTS token gap (same as Phase 1) |
+| Security policies framework | paraphrase / noise |
+| Linux agent memory connect | paraphrase / noise |
+| Embedding model | fact may still be missing or buried |
+| Streaming services (negative) | false positive — drives empty-correct to 0.80 |
+| Favorite LLM | event vs preference |
+| Last turn recency | episodic recency gap |
+
+### Smoke / ops notes (local agent)
+
+- Numeric smoke markers can trip `SAGE_PII_POLICY=reject` (phone false positive); use alphabetic markers.
+- On Windows, prefer `python ~/.hermes/bin/sage-memory` if direct exec is silent.
+- HF Hub unauthenticated rate-limit warning during MiniLM load was non-fatal.
+
+### Verdict
+
+**Keep current retrieval stack.** Project-level hit@5 and precision targets remain cleared (as of Phase 1); latency is within budget. **Gap:** negative empty-correct 0.80 < 0.90 — one negative still returns a hit. **Next:** merge Phase 2c defaults (legacy blob exclusion / stop dual-write — PRs #74+), finish extraction → worker, re-run eval expecting empty-correct ≥ 0.90 and fewer paraphrase failures; run `report_storage.sql` on the host for the storage target.
