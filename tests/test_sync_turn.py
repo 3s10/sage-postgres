@@ -33,7 +33,7 @@ def _capture(provider_mod, monkeypatch, conv_id="11111111-1111-1111-1111-1111111
     return calls
 
 
-def test_dual_write_default(provider_mod, provider, monkeypatch):
+def test_episodic_only_by_default(provider_mod, provider, monkeypatch):
     calls = _capture(provider_mod, monkeypatch)
     provider.sync_turn("hello", "world", session_id="s1")
     paths = [c["path"] for c in calls]
@@ -45,9 +45,8 @@ def test_dual_write_default(provider_mod, provider, monkeypatch):
             {"role": "assistant", "content": "world"},
         ],
     }
-    # legacy turn-blob fact still written (dual-write) by default on main
-    assert paths[2] == "/api/v1/memory/store"
-    assert calls[2]["body"]["fact_type"] == "agent_memory"
+    # Phase 2c default: no legacy turn-blob store
+    assert "/api/v1/memory/store" not in paths
 
 
 def test_conversation_created_once(provider_mod, provider, monkeypatch):
@@ -68,6 +67,7 @@ def test_legacy_off_stops_blob_writes(provider_mod, provider, monkeypatch):
 def test_legacy_on_logs_warning_once(provider_mod, provider, monkeypatch, caplog):
     import logging
 
+    provider._cfg["SAGE_LEGACY_TURN_FACTS"] = "on"
     caplog.set_level(logging.WARNING)
     calls = _capture(provider_mod, monkeypatch)
     provider.sync_turn("a", "b")
@@ -94,7 +94,23 @@ def test_episodic_failure_logs_warning_once(provider_mod, provider, monkeypatch,
     assert len(warnings) == 1
 
 
-def test_conversation_failure_still_writes_legacy(provider_mod, provider, monkeypatch):
+def test_conversation_failure_skips_legacy_by_default(provider_mod, provider, monkeypatch):
+    calls = []
+
+    def fake_request(cfg, method, path, body=None):
+        if path == "/api/v1/conversations/ensure":
+            raise OSError("boom")
+        calls.append({"path": path, "body": body})
+        return {}
+
+    monkeypatch.setattr(provider_mod, "_request", fake_request)
+    provider.sync_turn("a", "b")
+    assert calls == []
+    assert provider._conversation_id is None
+
+
+def test_conversation_failure_still_writes_legacy_when_enabled(provider_mod, provider, monkeypatch):
+    provider._cfg["SAGE_LEGACY_TURN_FACTS"] = "on"
     calls = []
 
     def fake_request(cfg, method, path, body=None):
@@ -106,7 +122,6 @@ def test_conversation_failure_still_writes_legacy(provider_mod, provider, monkey
     monkeypatch.setattr(provider_mod, "_request", fake_request)
     provider.sync_turn("a", "b")
     assert [c["path"] for c in calls] == ["/api/v1/memory/store"]
-    # retried next turn: _conversation_id stays None
     assert provider._conversation_id is None
 
 

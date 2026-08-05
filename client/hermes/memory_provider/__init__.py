@@ -401,9 +401,9 @@ class SagePostgresMemoryProvider(MemoryProvider):
         """Persist one completed turn (NapMem Phase 2a dual-write).
         
         Writes user+assistant messages to the episodic store (the worker
-        extracts typed facts from there), and — until SAGE_LEGACY_TURN_FACTS=off
-        (Phase 2c) — also stores the legacy agent_memory turn blob. Also resets
-        the per-turn tool budget. All failures are logged and swallowed.
+        extracts typed facts from there). Opt-in SAGE_LEGACY_TURN_FACTS=on also
+        stores a legacy agent_memory turn blob. Resets the per-turn tool budget.
+        All failures are logged and swallowed.
         """
         if not self._cfg:
             return
@@ -430,14 +430,14 @@ class SagePostgresMemoryProvider(MemoryProvider):
                     self._episodic_sync_failure_logged = True
                 logger.debug("SAGE episodic sync failed: %s", exc)
 
-        # Legacy turn-blob fact (dual-write). Kept until the Phase 2b
-        # extraction quality gate passes; Phase 2c turns this off via
-        # SAGE_LEGACY_TURN_FACTS=off in sage.env.
-        if self._cfg.get("SAGE_LEGACY_TURN_FACTS", "on").lower() == "off":
+        # Legacy turn-blob fact (opt-in). Default off (Phase 2c): episodic
+        # messages + consolidation worker own long-term memory. Set
+        # SAGE_LEGACY_TURN_FACTS=on only for rollback / migration windows.
+        if self._cfg.get("SAGE_LEGACY_TURN_FACTS", "off").lower() != "on":
             return
         if not self._legacy_turn_warning_logged:
             logger.warning(
-                "SAGE_LEGACY_TURN_FACTS=on: dual-writing turn blobs (retrieval noise until Phase 2c; set off after extraction spike)"
+                "SAGE_LEGACY_TURN_FACTS=on: dual-writing turn blobs (retrieval noise; prefer off)"
             )
             self._legacy_turn_warning_logged = True
         try:
