@@ -189,8 +189,8 @@ grep SAGE_API_KEY ~/.hermes/sage.env # must exist for provider to work
 |---|---|---|---|
 | `SAGE_VERIFY_STORE_EMBEDDINGS` | server `.env` | **on when `SAGE_ENV=production`** | reject client vectors that don't match server MiniLM (set `off` to disable) |
 | `SAGE_REEMBED_ON_STORE` | server `.env` | off | server re-embeds all stores (ignores client vector) |
-| `SAGE_EXCLUDE_LEGACY` | server `.env` | off | drop `agent_memory` from default search (2c) |
-| `SAGE_LEGACY_TURN_FACTS` | agent `sage.env` | on | dual-write turn blobs (off in 2c) |
+| `SAGE_EXCLUDE_LEGACY` | server `.env` | **on** | drop `agent_memory` from default search (2c) |
+| `SAGE_LEGACY_TURN_FACTS` | agent `sage.env` | **off** | dual-write turn blobs (opt-in rollback only) |
 | `SAGE_TOOL_TIER` | agent `sage.env` | off | `full` = expose the 4 memory tools |
 | `SAGE_LLM_URL` / `SAGE_LLM_MODEL` | host `.env` | — | worker's Lemonade endpoint |
 | `SAGE_LLM_ALLOW_REMOTE` | host `.env` | unset | `1` disables local-only LLM guard (**logs WARNING once**) |
