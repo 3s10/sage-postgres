@@ -35,6 +35,7 @@ import json
 import logging
 import math
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -48,7 +49,11 @@ from pgvector.asyncpg import register_vector
 from pydantic import BaseModel, Field, field_validator
 
 from sage_attachments import scan_attachment
-from sage_auth import AuthenticationError, verify_bearer_token
+from sage_auth import (
+    AuthenticationError,
+    mint_session_token,
+    verify_bearer_token,
+)
 from sage_config import (
     API_KEY_PREFIX_LEN,
     BATCH_STORE_CHUNK,
@@ -577,14 +582,8 @@ async def db_transaction(profile_id: str):
 async def authenticate(request: Request) -> str:
     """Authenticate request and return profile_id.
 
-    Flow:
-    1. Extract Bearer token from Authorization header
-    2. Split into prefix (first 16 chars) + secret (remaining)
-    3. Query verify_api_key(prefix) via SECURITY DEFINER
-    4. App-layer Argon2id verification against stored hash
-    5. Return profile_id on success
-
-    Raises HTTPException(401) on any failure.
+    Accepts either a short-lived ``sage1.`` session token (HMAC, no Argon2)
+    or a long-lived API key (Argon2, success-cached in-process).
     """
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
@@ -749,6 +748,26 @@ async def request_tracing(request: Request, call_next):
 
 
 # ── Health Endpoints ───────────────────────────────────────────────────────
+
+@app.post("/api/v1/auth/session")
+async def create_auth_session(request: Request):
+    """Exchange an API key for a short-lived HMAC session token.
+
+    Clients should call this once per process (or when the token nears expiry)
+    and send ``Authorization: Bearer sage1.…`` on subsequent requests so the
+    hot path skips Argon2. Multi-worker deployments must set a shared
+    ``SAGE_SESSION_SECRET``.
+    """
+    profile_id = await authenticate(request)
+    # Session mint is authenticated; do not also charge the data RPM budget.
+    token, exp = mint_session_token(profile_id)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": exp,
+        "expires_in": max(0, exp - int(time.time())),
+    }
+
 
 @app.get("/health")
 async def health_check():

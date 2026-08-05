@@ -24,6 +24,7 @@ import logging
 import os
 import ssl
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List
@@ -169,19 +170,74 @@ def _get_ssl_context(cfg: dict) -> ssl.SSLContext | None:
     return None
 
 
+def _bearer_token(cfg: dict) -> str:
+    """Prefer a short-lived session token when present and not near expiry."""
+    token = cfg.get("_session_token")
+    exp = float(cfg.get("_session_expires_at") or 0)
+    if token and exp > time.time() + 15:
+        return token
+    return cfg["SAGE_API_KEY"]
+
+
+def _mint_session(cfg: dict) -> None:
+    """Exchange the API key for a sage1 session token (best-effort)."""
+    try:
+        url = cfg["SAGE_BASE_URL"].rstrip("/") + "/api/v1/auth/session"
+        headers = {
+            "Authorization": "Bearer " + cfg["SAGE_API_KEY"],
+            "Content-Type": "application/json",
+        }
+        req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")
+        ssl_ctx = _get_ssl_context(cfg)
+        with urllib.request.urlopen(req, timeout=30, context=ssl_ctx) as resp:
+            data = json.load(resp)
+        token = data.get("access_token")
+        exp = data.get("expires_at")
+        if token and exp:
+            cfg["_session_token"] = token
+            cfg["_session_expires_at"] = float(exp)
+    except Exception as exc:
+        logger.debug("SAGE session mint failed (using API key): %s", exc)
+
+
 def _request(cfg: dict, method: str, path: str, body: dict | None = None):
     """One JSON HTTP round-trip to the SAGE server (30s timeout).
-    
+
+    Uses a cached session token when available so the server skips Argon2.
     Raises on transport/HTTP errors — every caller wraps this in its own
     try/except because memory must never break an agent turn.
     """
+    if (
+        path != "/api/v1/auth/session"
+        and path != "/health"
+        and not cfg.get("_session_token")
+        and cfg.get("SAGE_API_KEY")
+    ):
+        _mint_session(cfg)
+    elif cfg.get("_session_token") and float(cfg.get("_session_expires_at") or 0) <= time.time() + 15:
+        _mint_session(cfg)
+
     url = cfg["SAGE_BASE_URL"].rstrip("/") + path
-    headers = {"Authorization": "Bearer " + cfg["SAGE_API_KEY"], "Content-Type": "application/json"}
+    headers = {
+        "Authorization": "Bearer " + _bearer_token(cfg),
+        "Content-Type": "application/json",
+    }
     data = json.dumps(body).encode() if body else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     ssl_ctx = _get_ssl_context(cfg)
-    resp = urllib.request.urlopen(req, timeout=30, context=ssl_ctx)
-    return json.load(resp)
+    try:
+        resp = urllib.request.urlopen(req, timeout=30, context=ssl_ctx)
+        return json.load(resp)
+    except urllib.error.HTTPError as exc:
+        # Expired/invalid session → drop cache and retry once with the API key.
+        if exc.code == 401 and cfg.get("_session_token") and path != "/api/v1/auth/session":
+            cfg.pop("_session_token", None)
+            cfg.pop("_session_expires_at", None)
+            headers["Authorization"] = "Bearer " + cfg["SAGE_API_KEY"]
+            retry = urllib.request.Request(url, data=data, headers=headers, method=method)
+            resp = urllib.request.urlopen(retry, timeout=30, context=ssl_ctx)
+            return json.load(resp)
+        raise
 
 
 class SagePostgresMemoryProvider(MemoryProvider):
