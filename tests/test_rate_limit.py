@@ -35,6 +35,27 @@ async def test_check_limit_does_not_record(monkeypatch):
     assert await _memory_count(key) == 0
 
 
+@pytest.mark.asyncio
+async def test_memory_check_and_admit_weight_charges_multiple(monkeypatch):
+    """Council #75-C1: weight charges N hits in one admission (batch endpoints)."""
+    monkeypatch.setattr("sage_rate_limit.BACKEND", "memory")
+    key = "test:weight"
+    await check_and_admit(key, 5, detail="over", pool=None, weight=4)
+    assert await _memory_count(key) == 4
+
+
+@pytest.mark.asyncio
+async def test_memory_check_and_admit_weight_rejects_over_limit(monkeypatch):
+    monkeypatch.setattr("sage_rate_limit.BACKEND", "memory")
+    key = "test:weight2"
+    await check_and_admit(key, 5, detail="over", pool=None, weight=3)
+    with pytest.raises(HTTPException) as exc:
+        await check_and_admit(key, 5, detail="over", pool=None, weight=3)
+    assert exc.value.status_code == 429
+    # Nothing admitted on the rejected call.
+    assert await _memory_count(key) == 3
+
+
 def _postgres_conn(*, fetchval_return):
     """Mock asyncpg connection; transaction() must not be AsyncMock (async-with)."""
     conn = MagicMock()
