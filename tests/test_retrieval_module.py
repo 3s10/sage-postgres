@@ -62,10 +62,15 @@ class TestEnvironmentFreedom:
         monkeypatch.setenv("SAGE_EXCLUDE_LEGACY", "  ON  ")
         assert sage_retrieval.exclude_legacy() is True
 
-    def test_unset_flags_default_off(self, monkeypatch):
+    def test_unset_flags_defaults(self, monkeypatch):
         monkeypatch.delenv("SAGE_HYBRID_SEARCH", raising=False)
         monkeypatch.delenv("SAGE_EXCLUDE_LEGACY", raising=False)
         assert sage_retrieval.hybrid_enabled() is False
+        # Phase 2c: exclude legacy turn blobs by default
+        assert sage_retrieval.exclude_legacy() is True
+
+    def test_exclude_legacy_can_be_disabled(self, monkeypatch):
+        monkeypatch.setenv("SAGE_EXCLUDE_LEGACY", "off")
         assert sage_retrieval.exclude_legacy() is False
 
 
