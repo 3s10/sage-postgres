@@ -33,7 +33,6 @@ import binascii
 import hashlib
 import json
 import logging
-import math
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -56,7 +55,6 @@ from sage_config import (
     EMBEDDING_MODEL,
     MAX_ATTACHMENT_SIZE,
     MAX_BATCH_SIZE,
-    MAX_METADATA_SIZE,
     SAGE_AUTH_FAILURE_LIMIT,
     SAGE_DSN,
     SAGE_ENV,
@@ -68,6 +66,9 @@ from sage_config import (
     SAGE_RATE_LIMIT_RPM,
     SAGE_WORKERS,
 )
+from sage_db import set_tenant
+from sage_store import upsert_fact_with_embedding
+from sage_validators import bound_metadata, finite_embedding
 from sage_embeddings import (
     EMBED_VERIFY_MIN_COSINE,
     cosine_similarity as _cosine_similarity,
@@ -181,10 +182,7 @@ class SearchRequest(BaseModel):
     @field_validator("embedding")
     @classmethod
     def _embedding_finite(cls, v: list[float] | None) -> list[float] | None:
-        """Reject NaN/inf embedding components (cosine distance undefined)."""
-        if v is not None and not all(math.isfinite(x) for x in v):
-            raise ValueError("embedding must not contain NaN or Inf")
-        return v
+        return finite_embedding(v)
 
 
 class ContextRequest(SearchRequest):
@@ -247,18 +245,12 @@ class StoreRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
-        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
-        if len(json.dumps(v)) > MAX_METADATA_SIZE:
-            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
-        return v
+        return bound_metadata(v)
 
     @field_validator("embedding")
     @classmethod
     def _embedding_finite(cls, v: list[float]) -> list[float]:
-        """Reject NaN/inf embedding components (cosine distance undefined)."""
-        if not all(math.isfinite(x) for x in v):
-            raise ValueError("embedding must not contain NaN or Inf")
-        return v
+        return finite_embedding(v)
 
 
 class BatchStoreRequest(BaseModel):
@@ -278,10 +270,7 @@ class CreateConversationRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
-        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
-        if len(json.dumps(v)) > MAX_METADATA_SIZE:
-            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
-        return v
+        return bound_metadata(v)
 
 
 class EnsureConversationRequest(BaseModel):
@@ -295,10 +284,7 @@ class EnsureConversationRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
-        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
-        if len(json.dumps(v)) > MAX_METADATA_SIZE:
-            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
-        return v
+        return bound_metadata(v)
 
 
 class ToolFunctionCall(BaseModel):
@@ -331,10 +317,7 @@ class AppendMessageRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _metadata_size(cls, v: dict) -> dict:
-        """Bound serialized metadata at MAX_METADATA_SIZE bytes."""
-        if len(json.dumps(v)) > MAX_METADATA_SIZE:
-            raise ValueError(f"metadata must be <= {MAX_METADATA_SIZE} bytes")
-        return v
+        return bound_metadata(v)
 
 
 class AttachmentUpload(BaseModel):
@@ -549,21 +532,13 @@ async def get_pool() -> asyncpg.Pool:
 
 @asynccontextmanager
 async def db_transaction(profile_id: str):
-    """Yield a connection with RLS tenant context set.
-
-    Automatically SET LOCAL app.current_profile_id before yielding
-    and resets on exit.
-    """
+    """Yield a connection with RLS tenant context set (via sage_db.set_tenant)."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
-            # ponytail: set_config(..., true) = SET LOCAL semantics (Council Round 13)
-            await conn.execute(
-                "SELECT set_config('app.current_profile_id', $1, true)",
-                str(profile_id),
-            )
+            await set_tenant(conn, profile_id)
             yield conn
             await tr.commit()
         except Exception:
@@ -1007,50 +982,23 @@ async def memory_store(request: Request, req: StoreRequest):
     # R8-S2: search/context already reject zero vectors; store must too.
     _validate_search_embedding(req.embedding)
     text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
-    fact_id = uuid.uuid4()
     store_embedding = _resolve_store_embedding(text, req.embedding)
 
     async with db_transaction(profile_id) as conn:
-        # Upsert fact with dedup via text_hash
-        await conn.execute(
-            """
-            INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            ON CONFLICT (profile_id, text_hash) DO UPDATE SET
-                text = EXCLUDED.text,
-                source = EXCLUDED.source,
-                confidence = EXCLUDED.confidence,
-                metadata = EXCLUDED.metadata,
-                updated_at = NOW()
-            WHERE facts.text IS DISTINCT FROM EXCLUDED.text
-               OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
-               OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
-            """,
-            fact_id, profile_id, req.fact_type.value, text, text_hash,
-            req.source, req.confidence, json.dumps(metadata),
+        actual_fact_id = await upsert_fact_with_embedding(
+            conn,
+            profile_id=profile_id,
+            fact_type=req.fact_type.value,
+            text=text,
+            text_hash=text_hash,
+            source=req.source,
+            confidence=req.confidence,
+            metadata_json=json.dumps(metadata),
+            embedding=store_embedding,
+            model_version=EMBEDDING_MODEL,
         )
 
-        # Get actual fact_id (may be existing on conflict)
-        row = await conn.fetchrow(
-            "SELECT id FROM facts WHERE profile_id = $1 AND text_hash = $2",
-            profile_id, text_hash,
-        )
-        actual_fact_id = row["id"]
-
-        # Upsert embedding
-        await conn.execute(
-            """
-            INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (fact_id, profile_id) DO UPDATE SET
-                embedding = EXCLUDED.embedding,
-                model_version = EXCLUDED.model_version,
-                updated_at = NOW()
-            """,
-            actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
-        )
-
-    return {"fact_id": str(actual_fact_id)}
+    return {"fact_id": actual_fact_id}
 
 
 @app.post("/api/v1/memory/batch_store")
@@ -1072,46 +1020,20 @@ async def memory_batch_store(request: Request, req: BatchStoreRequest):
                 metadata = guard_sensitive_json(fact_req.metadata, field="metadata")
                 _validate_search_embedding(fact_req.embedding)
                 text_hash = hashlib.sha256(text.lower().strip().encode()).hexdigest()
-                fact_id = uuid.uuid4()
                 store_embedding = _resolve_store_embedding(text, fact_req.embedding)
-
-                await conn.execute(
-                    """
-                    INSERT INTO facts (id, profile_id, fact_type, text, text_hash, source, confidence, metadata)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                    ON CONFLICT (profile_id, text_hash) DO UPDATE SET
-                        text = EXCLUDED.text,
-                        source = EXCLUDED.source,
-                        confidence = EXCLUDED.confidence,
-                        metadata = EXCLUDED.metadata,
-                        updated_at = NOW()
-                    WHERE facts.text IS DISTINCT FROM EXCLUDED.text
-                       OR facts.confidence IS DISTINCT FROM EXCLUDED.confidence
-                       OR facts.metadata IS DISTINCT FROM EXCLUDED.metadata
-                    """,
-                    fact_id, profile_id, fact_req.fact_type.value, text, text_hash,
-                    fact_req.source, fact_req.confidence, json.dumps(metadata),
+                actual_fact_id = await upsert_fact_with_embedding(
+                    conn,
+                    profile_id=profile_id,
+                    fact_type=fact_req.fact_type.value,
+                    text=text,
+                    text_hash=text_hash,
+                    source=fact_req.source,
+                    confidence=fact_req.confidence,
+                    metadata_json=json.dumps(metadata),
+                    embedding=store_embedding,
+                    model_version=EMBEDDING_MODEL,
                 )
-
-                row = await conn.fetchrow(
-                    "SELECT id FROM facts WHERE profile_id = $1 AND text_hash = $2",
-                    profile_id, text_hash,
-                )
-                actual_fact_id = row["id"]
-
-                await conn.execute(
-                    """
-                    INSERT INTO fact_embeddings_384 (fact_id, profile_id, embedding, model_version)
-                    VALUES ($1, $2, $3, $4)
-                    ON CONFLICT (fact_id, profile_id) DO UPDATE SET
-                        embedding = EXCLUDED.embedding,
-                        model_version = EXCLUDED.model_version,
-                        updated_at = NOW()
-                    """,
-                    actual_fact_id, profile_id, store_embedding, EMBEDDING_MODEL,
-                )
-
-                results.append({"fact_id": str(actual_fact_id), "status": "stored"})
+                results.append({"fact_id": actual_fact_id, "status": "stored"})
 
     return {"stored": len(results), "facts": results}
 
