@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
-User=tristen
+User=<USER>
 WorkingDirectory=/home/<USER>/.hermes
 ExecStart=/home/<USER>/.hermes/bin/jcodemunch-mcp-wrapper.sh
 Restart=always

@@ -4,7 +4,7 @@
 **Merge commit:** `2cc89b8933b778e3157389efdb24f586c97df0f9`  
 **PR:** https://github.com/3s10/sage-postgres/pull/7  
 **Branch merged:** `fix/security-and-ci-test` → `main`  
-**Production validation:** Linux host `tristen` — all 12 gates PASS (2026-07-09)
+**Production validation:** Linux SAGE host — all 12 gates PASS (2026-07-09)
 
 ---
 

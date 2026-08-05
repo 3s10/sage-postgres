@@ -440,7 +440,7 @@ Do not treat v2.7 "REJECT" as closed — new blockers exceed the fixed count.
 
 ## Methodology Notes
 
-- Repository indexed via `jcodemunch-mcp index /home/tristen/projects/sage-postgres-local` (111 symbols, 25 code files).
+- Repository indexed via `jcodemunch-mcp index /path/to/sage-postgres-local` (111 symbols, 25 code files).
 - Symbol discovery via `SQLiteIndexStore.load_index("3s10", "sage-postgres")` and targeted `get_file_content()`.
 - Runtime verification: `sqlite3.Row.get()` AttributeError, pytest collection (0 tests — gates are scripts, not pytest).
 

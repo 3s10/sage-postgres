@@ -1,7 +1,7 @@
 # PRD: Procedural Memory for SAGE ("Skills")
 
 **Status:** Draft — **gated on Phase S0**; do not start S1 until S0's kill criteria are evaluated
-**Author:** Claude (with Tristen), 2026-08-03
+**Author:** Claude (with operator), 2026-08-03
 **Repo:** `3s10/sage-postgres` @ `ba2899f` (post-R7)
 **Origin:** `reviews/tencent_agent_memory_comparison.md` §4.1 — the one capability gap the comparison found
 **Predecessor:** R7-C4 (`scripts/export_skills.py`, PR #52) — an experiment whose verdict decides whether this project happens at all
@@ -13,7 +13,7 @@
 **WHO** is this for?
 
 - Primary: the Hermes agents that use SAGE as long-term memory. Today they re-derive the same workflows every session.
-- Secondary: Tristen as operator — fewer repeated corrections, and a place where "the way we do X here" is written down once.
+- Secondary: the operator — fewer repeated corrections, and a place where "the way we do X here" is written down once.
 - Implementers: any developer (junior-level OK) following the phase specs in this folder.
 
 **WHAT** are we building?
