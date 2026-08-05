@@ -10,7 +10,7 @@
 | **2b** | Episodic only; worker produces typed facts | unchanged |
 | **2c** | Episodic only; stop turn blobs | exclude `agent_memory` when `SAGE_EXCLUDE_LEGACY=on` |
 
-**Flags:** `SAGE_LEGACY_TURN_FACTS=on|off` (client, default `on` until 2c). `SAGE_EXCLUDE_LEGACY=on|off` (server, Phase 2c).
+**Flags:** `SAGE_LEGACY_TURN_FACTS=on|off` (client, default **`off`** — Phase 2c). `SAGE_EXCLUDE_LEGACY=on|off` (server, default **`on`**).
 
 **Spec bug fixes (required in 2b):**
 - **Conversation upsert:** `POST /api/v1/conversations/ensure` sets `hermes_session_id` column (not metadata only). **Status @ `bc3c2d5`: not implemented** — client uses blind `POST /conversations`; see `ADVERSARIAL_REVIEW.md` C3 / `FIX_PLAN.md` F-C3.
