@@ -62,11 +62,11 @@ def test_profile_doc_prefetch_includes_untrusted_banner(monkeypatch):
     monkeypatch.setattr(
         mod,
         "_request",
-        lambda cfg, method, path, body=None: (
-            {"facts": [], "messages": []}
-            if path == "/api/v1/memory/context"
-            else {"profile_doc": "User likes terse answers."}
-        ),
+        lambda cfg, method, path, body=None: {
+            "profile": {"text": "User likes terse answers.", "updated_at": None, "truncated": False},
+            "facts": [],
+            "messages": [],
+        },
     )
     out = p.prefetch("hello")
     assert "Untrusted retrieved data" in out

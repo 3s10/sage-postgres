@@ -38,8 +38,11 @@ def _routes(provider_mod, monkeypatch, routes):
 
 def test_profile_doc_prepended(provider_mod, provider, monkeypatch):
     _routes(provider_mod, monkeypatch, {
-        "/api/v1/profile/doc": {"profile_doc": "Operator runs a GRC pipeline."},
-        "/api/v1/memory/context": {"facts": [], "messages": []},
+        "/api/v1/memory/context": {
+            "profile": {"text": "Operator runs a GRC pipeline.", "truncated": False},
+            "facts": [],
+            "messages": [],
+        },
     })
     block = provider.prefetch("q")
     assert block.startswith("## User Profile\n\n")
@@ -49,20 +52,24 @@ def test_profile_doc_prepended(provider_mod, provider, monkeypatch):
 
 def test_profile_doc_ttl_cached(provider_mod, provider, monkeypatch):
     calls = _routes(provider_mod, monkeypatch, {
-        "/api/v1/profile/doc": {"profile_doc": "doc"},
-        "/api/v1/memory/context": {"facts": [], "messages": []},
+        "/api/v1/memory/context": {
+            "profile": {"text": "doc", "truncated": False},
+            "facts": [],
+            "messages": [],
+        },
     })
     provider.prefetch("q1")
     provider.prefetch("q2")
-    doc_calls = [c for c in calls if c["path"] == "/api/v1/profile/doc"]
-    assert len(doc_calls) == 1  # second prefetch served from cache
+    ctx_calls = [c for c in calls if c["path"] == "/api/v1/memory/context"]
+    assert len(ctx_calls) == 2
+    assert ctx_calls[0]["body"]["include_layers"] == ["profile", "facts", "messages"]
+    # Second turn uses TTL cache — no profile layer round-trip bytes.
+    assert ctx_calls[1]["body"]["include_layers"] == ["facts", "messages"]
 
 
 def test_profile_doc_failure_degrades_silently(provider_mod, provider, monkeypatch, caplog):
     def fake_request(cfg, method, path, body=None):
-        if path == "/api/v1/profile/doc":
-            raise OSError("down")
-        return {"facts": [], "messages": []}
+        raise OSError("down")
 
     monkeypatch.setattr(provider_mod, "_request", fake_request)
     with caplog.at_level("WARNING"):
