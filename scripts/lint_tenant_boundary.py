@@ -30,6 +30,9 @@ SAFE_DB_FUNCTIONS = frozenset({
     # R8/R9 extracts — only called with conn from db_transaction in sage_mcp_server.
     "src/sage_inspect.py::fetch_inspect_data",
     "src/sage_context.py::fetch_context_layers",
+    # PR #75: batch-append helper — only called with conn from db_transaction in
+    # append_message / append_messages_batch; FOR UPDATE lock + per-message insert.
+    "src/sage_mcp_server.py::_append_messages_in_tx",
 })
 
 # Files exempt from the lexical check because they use a different (audited)

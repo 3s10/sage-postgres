@@ -617,14 +617,18 @@ async def authenticate(request: Request) -> str:
 # memory: per-process deque (default). postgres: shared via rate_limit_hits (R8-S4).
 
 
-async def check_rate_limit(profile_id: str) -> None:
-    """Per-profile rate limit (post-auth). Raises HTTPException(429) if exceeded."""
+async def check_rate_limit(profile_id: str, *, weight: int = 1) -> None:
+    """Per-profile rate limit (post-auth). Raises HTTPException(429) if exceeded.
+
+    ``weight`` charges ``weight`` hits (batch endpoints charge per item).
+    """
     pool = await get_pool() if SAGE_RATE_LIMIT_BACKEND == "postgres" else None
     await rate_limit_check_and_admit(
         f"pid:{profile_id}",
         SAGE_RATE_LIMIT_RPM,
         detail="Rate limit exceeded",
         pool=pool,
+        weight=weight,
     )
 
 
@@ -1495,7 +1499,9 @@ async def append_messages_batch(
 ):
     """Append up to 20 messages in one round trip (Hermes turn dual-write)."""
     profile_id = await authenticate(request)
-    await check_rate_limit(profile_id)
+    # Charge one rate-limit hit per message: a 20-message batch must not
+    # bypass the per-message RPM (Council #75-C1).
+    await check_rate_limit(profile_id, weight=max(1, len(req.messages)))
 
     cid = parse_uuid(conversation_id, field="conversation_id")
     async with db_transaction(profile_id) as conn:
