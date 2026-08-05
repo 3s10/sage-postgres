@@ -74,6 +74,7 @@ PREFETCH_SIMILARITY_FLOOR = 0.30
 PREFETCH_RECENT_MESSAGES = 6   # recent episodic messages appended for recency
 PREFETCH_MESSAGE_CAP = 200     # chars per message line
 PROFILE_DOC_TTL_S = 600        # Phase 3: profile doc cached; 1 extra HTTP call / 10 min
+MINT_RETRY_BACKOFF_S = 30      # min seconds between session-mint attempts after a failure
 
 # Phase 4: memory tools, per-agent opt-in via SAGE_TOOL_TIER=full in sage.env.
 # The descriptions ARE the policy (no RL): they tell the model when NOT to call.
@@ -180,7 +181,15 @@ def _bearer_token(cfg: dict) -> str:
 
 
 def _mint_session(cfg: dict) -> None:
-    """Exchange the API key for a sage1 session token (best-effort)."""
+    """Exchange the API key for a sage1 session token (best-effort).
+
+    Backoff: after a failed mint, do not retry for MINT_RETRY_BACKOFF_S
+    (30s) so a failing/absent session endpoint does not add an extra
+    round-trip to every request (Council #76-C1).
+    """
+    retry_at = float(cfg.get("_session_mint_retry_at") or 0)
+    if time.time() < retry_at:
+        return
     try:
         url = cfg["SAGE_BASE_URL"].rstrip("/") + "/api/v1/auth/session"
         headers = {
@@ -196,8 +205,10 @@ def _mint_session(cfg: dict) -> None:
         if token and exp:
             cfg["_session_token"] = token
             cfg["_session_expires_at"] = float(exp)
+            cfg.pop("_session_mint_retry_at", None)
     except Exception as exc:
-        logger.debug("SAGE session mint failed (using API key): %s", exc)
+        cfg["_session_mint_retry_at"] = time.time() + MINT_RETRY_BACKOFF_S
+        logger.debug("SAGE session mint failed (using API key; backoff %ss): %s", MINT_RETRY_BACKOFF_S, exc)
 
 
 def _request(cfg: dict, method: str, path: str, body: dict | None = None):

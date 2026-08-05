@@ -39,6 +39,24 @@ _verify_cache_lock = Lock()
 # Process-local HMAC secret when SAGE_SESSION_SECRET is unset (single-worker OK).
 _ephemeral_session_secret = secrets.token_bytes(32)
 
+if not os.getenv("SAGE_SESSION_SECRET", "").strip():
+    # Multi-worker/multi-host deployments MUST share SAGE_SESSION_SECRET:
+    # a token minted by worker A cannot be verified by worker B (Council
+    # #76-C2). Single-worker setups are fine with the process-local secret.
+    workers = os.getenv("SAGE_WORKERS", "1")
+    try:
+        multi_worker = int(workers) > 1
+    except ValueError:
+        multi_worker = False
+    if multi_worker:
+        import logging
+        logging.getLogger(__name__).warning(
+            "SAGE_SESSION_SECRET is unset with SAGE_WORKERS=%s — session tokens "
+            "will not verify across workers. Set a shared secret, or clients "
+            "fall back to Argon2 API-key auth on every request (slower, still correct).",
+            workers,
+        )
+
 
 class AuthenticationError(Exception):
     """Invalid or missing API key / session token."""
