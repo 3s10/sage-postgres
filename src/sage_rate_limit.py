@@ -52,15 +52,19 @@ async def _memory_count(key: str) -> int:
         return len(window)
 
 
-async def _memory_check_and_admit(key: str, limit: int, *, detail: str) -> None:
-    """Atomic check+admit under the process lock (R9: closes TOCTOU)."""
+async def _memory_check_and_admit(key: str, limit: int, *, detail: str, weight: int = 1) -> None:
+    """Atomic check+admit under the process lock (R9: closes TOCTOU).
+
+    ``weight`` charges multiple hits in one admission (batch endpoints).
+    """
     now = time.time()
     async with _memory_lock:
         window = _memory_windows.setdefault(key, deque())
         _expire(window, now)
-        if len(window) >= limit:
+        if len(window) + weight > limit:
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
-        window.append(now)
+        for _ in range(weight):
+            window.append(now)
         _maybe_sweep_memory(now)
 
 
@@ -77,7 +81,7 @@ async def _postgres_count(conn: asyncpg.Connection, key: str) -> int:
     )
 
 
-async def _postgres_admit(conn: asyncpg.Connection, key: str) -> None:
+async def _postgres_admit(conn: asyncpg.Connection, key: str, weight: int = 1) -> None:
     await conn.execute(
         """
         DELETE FROM rate_limit_hits
@@ -85,14 +89,14 @@ async def _postgres_admit(conn: asyncpg.Connection, key: str) -> None:
         """,
         key,
     )
-    await conn.execute(
+    await conn.executemany(
         "INSERT INTO rate_limit_hits (bucket_key) VALUES ($1)",
-        key,
+        [(key,)] * weight,
     )
 
 
 async def _postgres_check_and_admit(
-    conn: asyncpg.Connection, key: str, limit: int, *, detail: str
+    conn: asyncpg.Connection, key: str, limit: int, *, detail: str, weight: int = 1
 ) -> None:
     """Single-transaction check+insert (R9: closes TOCTOU under postgres backend)."""
     async with conn.transaction():
@@ -111,14 +115,20 @@ async def _postgres_check_and_admit(
                 SELECT COUNT(*)::int FROM rate_limit_hits
                 WHERE bucket_key = $1
                   AND hit_at >= NOW() - INTERVAL '60 seconds'
-            ) < $2
+            ) + $3 <= $2
             RETURNING bucket_key
             """,
             key,
             limit,
+            weight,
         )
-    if admitted is None:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
+        if admitted is None:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
+        if weight > 1:
+            await conn.executemany(
+                "INSERT INTO rate_limit_hits (bucket_key) VALUES ($1)",
+                [(key,)] * (weight - 1),
+            )
 
 
 async def check_limit(
@@ -140,20 +150,21 @@ async def check_limit(
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
 
 
-async def admit_hit(key: str, *, pool: asyncpg.Pool | None = None) -> None:
-    """Record one hit in the sliding window (after a failed auth, etc.)."""
+async def admit_hit(key: str, *, pool: asyncpg.Pool | None = None, weight: int = 1) -> None:
+    """Record ``weight`` hits in the sliding window (after a failed auth, etc.)."""
     if BACKEND == "memory":
         now = time.time()
         async with _memory_lock:
             window = _memory_windows.setdefault(key, deque())
             _expire(window, now)
-            window.append(now)
+            for _ in range(weight):
+                window.append(now)
             _maybe_sweep_memory(now)
         return
     if pool is None:
         raise RuntimeError("postgres rate limit backend requires a connection pool")
     async with pool.acquire() as conn:
-        await _postgres_admit(conn, key)
+        await _postgres_admit(conn, key, weight)
 
 
 async def check_and_admit(
@@ -162,12 +173,18 @@ async def check_and_admit(
     *,
     detail: str,
     pool: asyncpg.Pool | None = None,
+    weight: int = 1,
 ) -> None:
-    """Atomically check limit then record one hit — per-profile throughput."""
+    """Atomically check limit then record ``weight`` hits — per-profile throughput.
+
+    ``weight`` lets a batch endpoint charge one admission per item so a
+    single request cannot bypass the per-message rate limit (e.g. the
+    batch message endpoint would otherwise be a 20x RPM bypass).
+    """
     if BACKEND == "memory":
-        await _memory_check_and_admit(key, limit, detail=detail)
+        await _memory_check_and_admit(key, limit, detail=detail, weight=weight)
         return
     if pool is None:
         raise RuntimeError("postgres rate limit backend requires a connection pool")
     async with pool.acquire() as conn:
-        await _postgres_check_and_admit(conn, key, limit, detail=detail)
+        await _postgres_check_and_admit(conn, key, limit, detail=detail, weight=weight)

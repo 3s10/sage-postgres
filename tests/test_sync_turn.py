@@ -38,9 +38,13 @@ def test_episodic_only_by_default(provider_mod, provider, monkeypatch):
     provider.sync_turn("hello", "world", session_id="s1")
     paths = [c["path"] for c in calls]
     assert paths[0] == "/api/v1/conversations/ensure"
-    assert paths[1].endswith("/messages") and paths[2].endswith("/messages")
-    assert calls[1]["body"] == {"role": "user", "content": "hello"}
-    assert calls[2]["body"] == {"role": "assistant", "content": "world"}
+    assert paths[1].endswith("/messages/batch")
+    assert calls[1]["body"] == {
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ],
+    }
     # Phase 2c default: no legacy turn-blob store
     assert "/api/v1/memory/store" not in paths
 
@@ -57,7 +61,7 @@ def test_legacy_off_stops_blob_writes(provider_mod, provider, monkeypatch):
     calls = _capture(provider_mod, monkeypatch)
     provider.sync_turn("a", "b")
     assert all(c["path"] != "/api/v1/memory/store" for c in calls)
-    assert any(c["path"].endswith("/messages") for c in calls)
+    assert any(c["path"].endswith("/messages/batch") for c in calls)
 
 
 def test_legacy_on_logs_warning_once(provider_mod, provider, monkeypatch, caplog):
