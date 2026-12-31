@@ -28,6 +28,7 @@ FILES=(
     14_napmem_grants.sql
     15_profile_id_grant.sql
     16_rate_limit.sql
+    17_active_retrieval.sql
 )
 
 echo "=== SAGE Schema Deployment ==="

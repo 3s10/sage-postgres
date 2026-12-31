@@ -73,8 +73,14 @@ async def fetch_context_layers(
     hybrid: bool,
     conversation_uuid: uuid.UUID | None,
     recent_messages: int,
+    fact_vec_rows: list[dict] | None = None,
+    fact_kw_rows: list[dict] | None = None,
 ) -> ContextLayerRows:
-    """Load raw rows for each requested context layer in one transaction."""
+    """Load raw rows for each requested context layer in one transaction.
+
+    When ``fact_vec_rows`` is provided (parallel hybrid path), fact arms are
+    not re-queried on this connection.
+    """
     profile_row = None
     if "profile" in wanted:
         profile_row = await conn.fetchrow(
@@ -93,10 +99,14 @@ async def fetch_context_layers(
     vec_rows: list[dict] = []
     kw_rows: list[dict] = []
     if "facts" in wanted:
-        await tune_hnsw_ef_search(conn, pool_k)
-        vec_rows = await vector_rows(conn, embedding, None, pool_k)
-        if hybrid and query:
-            kw_rows = await keyword_rows(conn, query, None, pool_k)
+        if fact_vec_rows is not None:
+            vec_rows = fact_vec_rows
+            kw_rows = fact_kw_rows or []
+        else:
+            await tune_hnsw_ef_search(conn, pool_k)
+            vec_rows = await vector_rows(conn, embedding, None, pool_k)
+            if hybrid and query:
+                kw_rows = await keyword_rows(conn, query, None, pool_k)
 
     msg_rows: list[Any] = []
     if "messages" in wanted and recent_messages > 0:

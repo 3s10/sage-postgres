@@ -224,7 +224,8 @@ async def _similar_active(conn: asyncpg.Connection, profile_id: str, fact_type: 
         SELECT f.id, f.text, f.source_message_ids, fe.embedding <=> $1 AS distance
         FROM facts f
         JOIN fact_embeddings_384 fe ON f.id = fe.fact_id
-        WHERE f.profile_id = $2 AND f.status = 'active' AND f.fact_type = $3
+        WHERE f.profile_id = $2 AND f.status = 'active' AND fe.active
+          AND f.fact_type = $3
         ORDER BY fe.embedding <=> $1
         LIMIT $4
         """,
