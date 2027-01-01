@@ -744,6 +744,11 @@ async def main() -> None:
     parser.add_argument("--sage-dir", type=str, default=DEFAULT_SAGE_DIR, help="SAGE SQLite directory")
     parser.add_argument("--dsn", type=str, default=os.getenv("SAGE_MIGRATE_DSN", DEFAULT_MIGRATE_DSN))
     parser.add_argument("--create-profile", action="store_true", help="Create profile by name if missing")
+    parser.add_argument(
+        "--include-graph",
+        action="store_true",
+        help="Also migrate graph_nodes/graph_edges (quarantined; unused by NapMem)",
+    )
     args = parser.parse_args()
 
     sage_dir = Path(args.sage_dir).expanduser()
@@ -755,6 +760,7 @@ async def main() -> None:
     print(f"  Sage dir: {sage_dir}")
     print(f"  Profile:  {args.profile}")
     print(f"  Dry run:  {args.dry_run}")
+    print(f"  Graph:    {'on' if args.include_graph else 'off (default; pass --include-graph)'}")
     print(f"  DSN:      {args.dsn}")
     print("=" * 60)
 
@@ -764,13 +770,13 @@ async def main() -> None:
     )
 
     stores = [
-        "graph_nodes",
-        "graph_edges",
         "semantic_facts",
         "episodic_conversations",
         "episodic_messages",
         "feedback",
     ]
+    if args.include_graph:
+        stores = ["graph_nodes", "graph_edges", *stores]
 
     all_passed = True
     for store in stores:

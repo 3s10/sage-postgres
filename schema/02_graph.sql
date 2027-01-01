@@ -1,4 +1,8 @@
 -- 02_graph.sql
+-- LEGACY / QUARANTINED: NapMem does not use nodes/edges. Tables remain for
+-- optional v1 migrate (--include-graph) and historical data. No runtime API
+-- reads or writes this store; deletion is a separate decision.
+
 -- Graph store: nodes and edges with RLS.
 
 CREATE TABLE IF NOT EXISTS nodes (

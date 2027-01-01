@@ -30,6 +30,10 @@ SAFE_DB_FUNCTIONS = frozenset({
     # R8/R9 extracts — only called with conn from db_transaction in sage_mcp_server.
     "src/sage_inspect.py::fetch_inspect_data",
     "src/sage_context.py::fetch_context_layers",
+    # PR #78: shared fact+embedding upsert — only called with conn from
+    # db_transaction in memory_store / memory_batch_store. SQL unchanged from
+    # the inline versions it replaces.
+    "src/sage_store.py::upsert_fact_with_embedding",
     # PR #75: batch-append helper — only called with conn from db_transaction in
     # append_message / append_messages_batch; FOR UPDATE lock + per-message insert.
     "src/sage_mcp_server.py::_append_messages_in_tx",
