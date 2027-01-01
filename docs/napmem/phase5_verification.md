@@ -72,3 +72,11 @@ Write `docs/napmem/results.md` conclusion answering:
 ## Summary
 
 SAGE stored raw turns as facts, truncated retrieval to 200 chars, and searched by vector only. NapMem restructures into a four-layer pyramid with hybrid search, background consolidation, and opt-in navigation for capable models. **Phase 0 captures the before picture; Phase 5 proves the after.**
+
+---
+
+## Status (2026-08-05)
+
+Live Phase 5 capture recorded in [`results.md`](results.md) §"Phase 5 — live verification 2026-08-05".  
+**Pass:** hit@5, precision@5, prefetch latency, Hermes smoke.  
+**Open:** empty-correct 0.80 (target ≥0.90); storage snapshot not re-run.

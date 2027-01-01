@@ -10,6 +10,7 @@
 | P1 | R9-A1 | **Merged #70** | Atomic `check_and_admit` (memory lock + postgres txn) |
 | P1 | R9-C1 | **Merged #70** | `assemble_context_payload()` in `sage_context.py` |
 | P2 | R9-D1 | **Merged #70** | Refresh R8 review/fix-plan docs |
+| — | R9-P5 | **Partial 2026-08-05** | Phase 5 live eval from Windows Hermes client @ `f3524df`: hit@5=0.794 ✅, precision@5=0.514 ✅, empty-correct=0.80 ⚠️ (<0.90), prefetch p95=78ms ✅. See `docs/napmem/results.md`. Storage snapshot still open. |
 | — | R9-S0 | Open | Live S0 baseline scores (`docs/skills/baseline.md`) |
 | — | Skills | Open | Procedural memory Phase S1+ per `docs/skills/PLAN.md` |
 
