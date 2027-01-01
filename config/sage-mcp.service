@@ -9,6 +9,10 @@ User=sage
 WorkingDirectory=/opt/sage-mcp/src
 Environment=PYTHONPATH=/opt/sage-mcp/src
 EnvironmentFile=/opt/sage-mcp/.env
+# Force CPU for embedding verification — server GPU (GT 1030, CC 6.1) is
+# incompatible with PyTorch 2.13.0+cu130 (needs CC >= 7.5); without this,
+# /api/v1/memory/store 500s on every request.
+Environment=CUDA_VISIBLE_DEVICES=
 ExecStart=/opt/sage-mcp/.venv/bin/uvicorn sage_mcp_server:app --host 127.0.0.1 --port 8744
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
