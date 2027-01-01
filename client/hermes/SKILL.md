@@ -23,7 +23,7 @@ in `~/.hermes/sage.env` (mode 600, do not print or edit).
 ~/.hermes/bin/sage-memory health
 
 # Store a fact into shared memory (embeds locally, ~2s model load)
-~/.hermes/bin/sage-memory store "Tristen prefers compact JSON output" \
+~/.hermes/bin/sage-memory store "User prefers compact JSON output" \
     --type user_profile --confidence 0.9
 
 # Semantic search (returns compact JSON: id, text, distance, fact_type, source)

@@ -1,6 +1,6 @@
 # NapMem baseline capture
 
-**Captured:** 2026-07-19 (from Tristen-Mini → `https://<SAGE-HOST>:8743`)  
+**Captured:** 2026-07-19 (from Windows Hermes client → `https://<SAGE-HOST>:8743`)  
 **Git SHA:** `7a6dad9`  
 **SAGE host:** <SAGE-HOST> (HTTPS :8743, health 2.0.0)  
 **Profile:** hermes-windows (`SAGE_AGENT_ID` in `~/.hermes/sage.env`)  

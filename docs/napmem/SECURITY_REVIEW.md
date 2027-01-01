@@ -74,7 +74,7 @@ Remediation details cross-reference [`FIX_PLAN.md`](FIX_PLAN.md) where code chan
 
 1. Remove `database_size_total` or gate behind operator API key profile flag.
 2. Replace with per-profile `pg_total_relation_size` sum over tenant tables only.
-3. Accept risk for single-tenant deployment (current Tristen setup) — document in DATA_GOVERNANCE.
+3. Accept risk for single-tenant deployment (current operator setup) — document in DATA_GOVERNANCE.
 
 **Status:** Partially mitigated — field labeled honestly in code comment; still leaks in multi-tenant scenario.
 
@@ -247,7 +247,7 @@ Offline cracking if DB **and** process memory are compromised together. Does not
 
 ### Accepted for now (ponytail ceiling)
 
-Documented in code (`ponytail:` comment in `sage_auth.py`). Single-tenant Tristen deployment accepts this tradeoff.
+Documented in code (`ponytail:` comment in `sage_auth.py`). Single-tenant operator deployment accepts this tradeoff.
 
 ### Upgrade path (when multi-tenant)
 

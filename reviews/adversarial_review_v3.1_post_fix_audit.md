@@ -356,7 +356,7 @@ This is **not** equivalent to regression testing or deployment verification. Min
 ## Methodology Notes
 
 - jCodeMunch: `load_index("3s10", "sage-postgres")` at git `9195ce2`; 181 symbols across 31 files
-- Re-index of `/home/tristen/projects/sage-postgres-local` blocked by existing index at `/tmp/sage-postgres-fresh` (used indexed content from registered repo)
+- Re-index of `/path/to/sage-postgres-local` blocked by existing index at `/tmp/sage-postgres-fresh` (used indexed content from registered repo)
 - Import path failure reproduced: `PYTHONPATH=/opt/sage-mcp python3 -c "import sage_mcp_server"` → ModuleNotFoundError
 
 ---

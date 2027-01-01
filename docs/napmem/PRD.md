@@ -1,7 +1,7 @@
 # PRD: SAGE Memory Pyramid Restructure ("NapMem-lite")
 
 **Status:** Active implementation — Phases 0–4 code-complete; worker gated on extraction spike (see `RUNBOOK.md`)
-**Author:** Claude (with Tristen), 2026-07-19
+**Author:** Claude (with operator), 2026-07-19
 **Source research:** arXiv 2607.05794 — *From Passive Retrieval to Active Memory Navigation* (NapMem, Alibaba/Qwen, July 2026)
 **Repo:** `3s10/sage-postgres` @ `bc3c2d5`
 **Last review:** 2026-07-19 — `ADVERSARIAL_REVIEW.md`, `FIX_PLAN.md`, `SECURITY_REVIEW.md`
@@ -12,7 +12,7 @@
 
 **WHO** is this for?
 - Primary: the Hermes agents (Windows + Linux instances) and every other local-network agent that uses SAGE as its long-term memory via the `SagePostgresMemoryProvider` plugin.
-- Secondary: Tristen, as operator — better memory quality, bounded storage growth, observable behavior.
+- Secondary: the operator — better memory quality, bounded storage growth, observable behavior.
 - Implementers: any developer (junior-level OK) following the phase specs in this folder.
 
 **WHAT** are we building?

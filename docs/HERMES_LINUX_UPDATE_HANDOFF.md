@@ -49,7 +49,7 @@ If the repo lives elsewhere, set `SAGE_REPO` first.
 
 ## Phase 0 — Preconditions
 
-Run as the user that owns SAGE and Hermes (likely `tristen`):
+Run as the user that owns SAGE and Hermes (the deploy account on the host):
 
 ```bash
 command -v git python3 psql nginx curl systemctl >/dev/null

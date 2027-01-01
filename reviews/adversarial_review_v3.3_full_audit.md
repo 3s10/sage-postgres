@@ -30,8 +30,8 @@ The validation gate suite still prints **"ALL GATES PASSED"** with zero live ser
 
 ## Methodology
 
-1. **Pull:** `git fetch && git pull` on `/home/tristen/projects/sage-postgres-local` → HEAD `c6bcf38`.
-2. **Index:** `python3 -m jcodemunch_mcp delete-index 3s10/sage-postgres` then `index /home/tristen/projects/sage-postgres-local` → 281 symbols, 48 files @ `c6bcf38`.
+1. **Pull:** `git fetch && git pull` on `/path/to/sage-postgres-local` → HEAD `c6bcf38`.
+2. **Index:** `python3 -m jcodemunch_mcp delete-index 3s10/sage-postgres` then `index /path/to/sage-postgres-local` → 281 symbols, 48 files @ `c6bcf38`.
 3. **Adversarial review:** Two fresh-context reviewers (security + ops/migration) with issues-only prompts; orchestrator re-read artifact text and reproduced critical findings before inclusion.
 4. **Skills applied:** doubt-driven-development (adversarial, not validating), code-review-and-quality (Correctness + Security axes), security-and-hardening (STRIDE at trust boundaries).
 
@@ -280,6 +280,6 @@ Per doubt-driven-development: single-model adversarial review complete. Cross-mo
 ## Index Metadata
 
 - jCodeMunch repo: `3s10/sage-postgres`
-- Indexed path: `/home/tristen/projects/sage-postgres-local`
+- Indexed path: `/path/to/sage-postgres-local`
 - Git HEAD: `c6bcf38d29f6ada131ec8d0277dfae3d458626a6`
 - Symbols: 281 | Files: 48 | Languages: python (26), sql (10), bash (9)

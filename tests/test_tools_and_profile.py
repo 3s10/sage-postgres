@@ -39,7 +39,7 @@ def _routes(provider_mod, monkeypatch, routes):
 def test_profile_doc_prepended(provider_mod, provider, monkeypatch):
     _routes(provider_mod, monkeypatch, {
         "/api/v1/memory/context": {
-            "profile": {"text": "Tristen runs a GRC pipeline.", "truncated": False},
+            "profile": {"text": "Operator runs a GRC pipeline.", "truncated": False},
             "facts": [],
             "messages": [],
         },
@@ -47,7 +47,7 @@ def test_profile_doc_prepended(provider_mod, provider, monkeypatch):
     block = provider.prefetch("q")
     assert block.startswith("## User Profile\n\n")
     assert provider_mod._UNTRUSTED_PROFILE_BANNER in block
-    assert "Tristen runs a GRC pipeline." in block
+    assert "Operator runs a GRC pipeline." in block
 
 
 def test_profile_doc_ttl_cached(provider_mod, provider, monkeypatch):
